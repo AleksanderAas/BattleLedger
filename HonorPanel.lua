@@ -1,8 +1,8 @@
--- BGTracker HonorPanel.lua
+-- BattleLedger HonorPanel.lua
 -- Session overview docked beside WoW: Forever's PvP tab (CharacterFrame > PVPRankFrame).
 
-local BGT = BGTracker
-if not BGT then return end
+local BL = BattleLedger
+if not BL then return end
 
 local WIDTH = 236
 local MUTED = { 0.68, 0.62, 0.52 }
@@ -107,7 +107,7 @@ end
 
 local function Rate(v)
   if not v then return "-" end
-  return BGT.Thousands(v)
+  return BL.Thousands(v)
 end
 
 local function Anchor()
@@ -125,26 +125,26 @@ local function Anchor()
   end
 end
 
-function BGT.RefreshHonorPanel()
+function BL.RefreshHonorPanel()
   local t = panel
   if not t or refreshing or not t:IsShown() then return end
-  local db = BGT.db or BGT.InitDB()
+  local db = BL.db or BL.InitDB()
   refreshing = true
   local s = db.session or {}
-  local honor, rp = BGT.SessionTotals()
-  local rep = BGT.SessionReputation()
+  local honor, rp = BL.SessionTotals()
+  local rep = BL.SessionReputation()
   local bgs = N(s.bgs)
 
   t.rows.bgs.value:SetText(tostring(bgs))
   t.rows.record.value:SetText(string.format("|cff40ff59%d W|r - |cffff5950%d L|r", N(s.wins), N(s.losses)))
-  t.rows.time.value:SetText(BGT.FormatDuration(BGT.SessionElapsed()))
-  t.rows.honor.value:SetText(BGT.Thousands(honor))
-  t.rows.hph.value:SetText(Rate(BGT.SessionHonorPerHour()))
-  t.rows.rp.value:SetText(BGT.Thousands(rp))
-  t.rows.rph.value:SetText(Rate(BGT.SessionRPPerHour()))
-  local repText = (rep > 0 and "+" or "") .. BGT.Thousands(rep)
+  t.rows.time.value:SetText(BL.FormatDuration(BL.SessionElapsed()))
+  t.rows.honor.value:SetText(BL.Thousands(honor))
+  t.rows.hph.value:SetText(Rate(BL.SessionHonorPerHour()))
+  t.rows.rp.value:SetText(BL.Thousands(rp))
+  t.rows.rph.value:SetText(Rate(BL.SessionRPPerHour()))
+  local repText = (rep > 0 and "+" or "") .. BL.Thousands(rep)
   local rpRate = nil
-  if BGT.SessionElapsed() >= 30 then rpRate = rep * 3600 / BGT.SessionElapsed() end
+  if BL.SessionElapsed() >= 30 then rpRate = rep * 3600 / BL.SessionElapsed() end
   t.rows.rep.value:SetText(repText)
   t.rows.reph.value:SetText(Rate(rpRate))
 
@@ -177,7 +177,7 @@ function BGT.RefreshHonorPanel()
       if e.result == "W" then result = "|cff40ff59Win|r"
       elseif e.result == "L" then result = "|cffff5950Loss|r"
       else result = "|cffad9e85Left|r" end
-      row.value:SetText(result .. "  " .. BGT.Thousands(e.honor))
+      row.value:SetText(result .. "  " .. BL.Thousands(e.honor))
       Place(row.label, 12, y, 128)
       Place(row.value, 140, y, WIDTH - 152)
       row.label:Show()
@@ -210,16 +210,16 @@ local function Sync()
   if Visible(target) then
     Anchor()
     panel:Show()
-    BGT.RefreshHonorPanel()
+    BL.RefreshHonorPanel()
   else
     panel:Hide()
   end
 end
 
 local function Build(owner)
-  local t = NewFrame("Frame", "BGTrackerHonorPanel", owner)
+  local t = NewFrame("Frame", "BattleLedgerHonorPanel", owner)
   panel = t
-  BGT.honorPanel = t
+  BL.honorPanel = t
   t:SetSize(WIDTH, 300)
   Backdrop(t, 0.94)
   t:EnableMouse(true)
@@ -232,7 +232,7 @@ local function Build(owner)
   icon:SetPoint("TOPLEFT", t, "TOPLEFT", 10, -8)
   t.title = Text(t, "GameFontNormal", "LEFT")
   Place(t.title, 33, 11, WIDTH - 45)
-  t.title:SetText("BGTracker Session")
+  t.title:SetText("BattleLedger Session")
   t.title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
 
   t.rows = {
@@ -251,7 +251,7 @@ local function Build(owner)
   t:SetScript("OnEnter", function(self)
     if not GameTooltip then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText("BGTracker Session", 1, 0.82, 0)
+    GameTooltip:SetText("BattleLedger Session", 1, 0.82, 0)
     GameTooltip:AddLine("Session rates include time in Battlegrounds and in queue.", 1, 1, 1, true)
     GameTooltip:AddLine("Recent Battlegrounds show the result and the Honor earned.", 1, 1, 1, true)
     GameTooltip:Show()
@@ -273,18 +273,18 @@ local function Build(owner)
   t.empty:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
 
   t.reset = Button("Reset Session", "Reset session totals. Battleground history is kept.", function()
-    BGT.Slash("reset session")
-    BGT.RefreshHonorPanel()
+    BL.Slash("reset session")
+    BL.RefreshHonorPanel()
   end)
   t.showBox = Button("Show BG Box", "Show the Battleground tracker window.", function()
-    if BGT.ShowWindow then BGT.ShowWindow() end
+    if BL.ShowWindow then BL.ShowWindow() end
   end)
 
   t:Hide()
   return t
 end
 
-function BGT.AttachHonorPanel()
+function BL.AttachHonorPanel()
   local owner = _G.PVPRankFrame
   if not owner then return false end
   if panel and target == owner then
@@ -309,24 +309,24 @@ function BGT.AttachHonorPanel()
   return true
 end
 
-local previousRefresh = BGT.RefreshUI
-BGT.RefreshUI = function(...)
+local previousRefresh = BL.RefreshUI
+BL.RefreshUI = function(...)
   if previousRefresh then previousRefresh(...) end
-  if not panel and BGT.db then
-    BGT.AttachHonorPanel()
+  if not panel and BL.db then
+    BL.AttachHonorPanel()
   elseif panel then
     Sync()
   end
 end
 
-local watcher = CreateFrame("Frame", "BGTrackerHonorPanelWatcher")
+local watcher = CreateFrame("Frame", "BattleLedgerHonorPanelWatcher")
 for _, event in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD" }) do
   pcall(watcher.RegisterEvent, watcher, event)
 end
 watcher:SetScript("OnEvent", function(_, event, name)
-  if event == "ADDON_LOADED" and not BGT.db and name ~= "BGTracker" then return end
-  if not BGT.db then return end
-  if not panel then BGT.AttachHonorPanel() else Sync() end
+  if event == "ADDON_LOADED" and not BL.db and name ~= "BattleLedger" then return end
+  if not BL.db then return end
+  if not panel then BL.AttachHonorPanel() else Sync() end
 end)
 
 -- Retry until a load-on-demand character interface becomes available.
@@ -335,7 +335,7 @@ watcher:SetScript("OnUpdate", function(_, elapsed)
   elapsedTotal = elapsedTotal + (elapsed or 0)
   if elapsedTotal < 0.5 then return end
   elapsedTotal = 0
-  if BGT.db and not panel and _G.PVPRankFrame then
-    BGT.AttachHonorPanel()
+  if BL.db and not panel and _G.PVPRankFrame then
+    BL.AttachHonorPanel()
   end
 end)

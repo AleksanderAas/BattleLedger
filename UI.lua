@@ -1,9 +1,9 @@
--- BGTracker UI.lua
+-- BattleLedger UI.lua
 -- Compact HUD styled after the Dungeon Journal "Dungeon Tracker" box:
 -- same backdrop, border, colours, header icon/title, reset + close buttons and column layout.
 
-local BGT = BGTracker
-if not BGT then return end
+local BL = BattleLedger
+if not BL then return end
 
 local WIDTH = 236
 local BACKDROP = {
@@ -20,7 +20,7 @@ local RED = { 1.00, 0.35, 0.30 }
 local frame
 
 local function DB()
-  return BGT.db or BGT.InitDB()
+  return BL.db or BL.InitDB()
 end
 
 local function ApplyBackdrop(f)
@@ -108,9 +108,9 @@ end
 local function Build()
   if frame then return frame end
   local db = DB()
-  local t = NewFrame("Frame", "BGTrackerFrame", UIParent, "BackdropTemplate")
+  local t = NewFrame("Frame", "BattleLedgerFrame", UIParent, "BackdropTemplate")
   frame = t
-  BGT.frame = t
+  BL.frame = t
   t:SetSize(WIDTH, 100)
   ApplyBackdrop(t)
   t:SetFrameStrata("MEDIUM")
@@ -151,7 +151,7 @@ local function Build()
     Tip(self, "Reset", "Resets the current Battleground stats.", "Outside a Battleground: resets session totals.")
   end)
   reset:HookScript("OnLeave", HideTip)
-  reset:SetScript("OnClick", function() BGT.Slash("reset") end)
+  reset:SetScript("OnClick", function() BL.Slash("reset") end)
   t.reset = reset
 
   -- lock
@@ -161,7 +161,7 @@ local function Build()
     Tip(self, DB().locked and "Unlock" or "Lock", "Locks or unlocks dragging.")
   end)
   lock:HookScript("OnLeave", HideTip)
-  lock:SetScript("OnClick", function() BGT.Slash("lock") end)
+  lock:SetScript("OnClick", function() BL.Slash("lock") end)
   t.lock = lock
 
   -- collapse / expand
@@ -173,7 +173,7 @@ local function Build()
   collapse:HookScript("OnLeave", HideTip)
   collapse:SetScript("OnClick", function()
     DB().collapsed = not DB().collapsed
-    BGT.RefreshUI()
+    BL.RefreshUI()
   end)
   t.collapse = collapse
 
@@ -182,7 +182,7 @@ local function Build()
   close:SetSize(22, 22)
   close:SetPoint("TOPRIGHT", -2, -2)
   close:SetFrameLevel(t:GetFrameLevel() + 5)
-  close:SetScript("OnClick", function() BGT.HideWindow() end)
+  close:SetScript("OnClick", function() BL.HideWindow() end)
   t.close = close
 
   -- row 1: Time | Honor | Honor/hr
@@ -239,55 +239,55 @@ local function Build()
     b:SetScript("OnEnter", function(self)
       local isRP = kind == "rp"
       local unit = isRP and "RP" or "Honor"
-      local run = BGT.DisplayRun()
+      local run = BL.DisplayRun()
       local mode = isRP and DB().rpRateMode or DB().honorRateMode
-      local function rate(n) return n and BGT.Thousands(n) or "-" end
+      local function rate(n) return n and BL.Thousands(n) or "-" end
       local lines = {}
       local function add(v) lines[#lines + 1] = v end
       add("Showing: " .. (mode == "session" and "Session rate" or "Battleground rate"))
       add("Click to switch between BG rate and Session rate (includes queue time).")
       if run then
-        add("BG: " .. rate(isRP and BGT.RPPerHour(run) or BGT.HonorPerHour(run)) .. " " .. unit .. "/hr")
+        add("BG: " .. rate(isRP and BL.RPPerHour(run) or BL.HonorPerHour(run)) .. " " .. unit .. "/hr")
         if isRP then
-          add("Rank Points this BG: " .. ((run.rpTracked or BGT.RunRP(run) > 0) and BGT.Thousands(BGT.RunRP(run)) or "unavailable"))
+          add("Rank Points this BG: " .. ((run.rpTracked or BL.RunRP(run) > 0) and BL.Thousands(BL.RunRP(run)) or "unavailable"))
         end
       end
       local elapsed, honor, rp, honorRate, rpRate, outside
-      if BGT.state.test then
-        local sample = BGT.SampleSession()
+      if BL.state.test then
+        local sample = BL.SampleSession()
         elapsed, honor, rp, outside = sample.elapsed, sample.honor, sample.rp, 0
         honorRate, rpRate = honor * 3600 / elapsed, rp * 3600 / elapsed
       else
-        elapsed = BGT.SessionElapsed()
-        honor, rp = BGT.SessionTotals()
-        honorRate, rpRate = BGT.SessionHonorPerHour(), BGT.SessionRPPerHour()
+        elapsed = BL.SessionElapsed()
+        honor, rp = BL.SessionTotals()
+        honorRate, rpRate = BL.SessionHonorPerHour(), BL.SessionRPPerHour()
         outside = tonumber(DB().session.outsideRP) or 0
       end
       add("Session: " .. rate(isRP and rpRate or honorRate) .. " " .. unit .. "/hr")
-      add("Session total: " .. BGT.Thousands(isRP and rp or honor) .. " " .. unit .. " in " .. BGT.FormatDuration(elapsed) .. ".")
+      add("Session total: " .. BL.Thousands(isRP and rp or honor) .. " " .. unit .. " in " .. BL.FormatDuration(elapsed) .. ".")
       add("Session time starts with the first Battleground and includes queues, breaks and time outside Battlegrounds. Includes the current Battleground.")
       if isRP and outside > 0 then
-        add("Includes " .. BGT.Thousands(outside) .. " RP earned outside Battlegrounds during this session.")
+        add("Includes " .. BL.Thousands(outside) .. " RP earned outside Battlegrounds during this session.")
       end
-      if isRP and not BGT.state.test then
-        local total, level, earned, need = BGT.ReadRankPoints()
+      if isRP and not BL.state.test then
+        local total, level, earned, need = BL.ReadRankPoints()
         if total then
           if need and need > 0 then
-            add("Current rank: " .. tostring(level) .. " (" .. BGT.Thousands(earned) .. " / " .. BGT.Thousands(need) .. " RP)")
+            add("Current rank: " .. tostring(level) .. " (" .. BL.Thousands(earned) .. " / " .. BL.Thousands(need) .. " RP)")
           else
-            add("Current rank: " .. tostring(level) .. " (" .. BGT.Thousands(total) .. " total RP)")
+            add("Current rank: " .. tostring(level) .. " (" .. BL.Thousands(total) .. " total RP)")
           end
         else
           add("Rank Point data is not available from the game right now.")
         end
       end
-      add("Reset with /bgt reset session.")
+      add("Reset with /bl reset session.")
       Tip(self, isRP and "Rank Points per hour" or "Honor per hour", unpack(lines))
     end)
     b:SetScript("OnLeave", HideTip)
     b:SetScript("OnClick", function(self, button)
       if button and button ~= "LeftButton" then return end
-      BGT.ToggleRate(kind)
+      BL.ToggleRate(kind)
       if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
         self:GetScript("OnEnter")(self)
       end
@@ -321,7 +321,7 @@ local function Build()
   repHover:SetFrameLevel(handle:GetFrameLevel() + 4)
   repHover:EnableMouse(true)
   repHover:SetScript("OnEnter", function(self)
-    if BGT.ShowReputationTooltip then BGT.ShowReputationTooltip(self) end
+    if BL.ShowReputationTooltip then BL.ShowReputationTooltip(self) end
   end)
   repHover:SetScript("OnLeave", HideTip)
   repHover:SetScript("OnHide", function(self)
@@ -352,10 +352,10 @@ local function Build()
   local footerBtn = CreateFrame("Button", nil, t)
   footerBtn:SetFrameLevel(handle:GetFrameLevel() + 4)
   footerBtn:SetScript("OnEnter", function(self)
-    Tip(self, "Session", "Battlegrounds finished this session, plus Rank Points earned outside Battlegrounds.", "Session time includes queues and time outside Battlegrounds.", "Click to hide (/bgt session).")
+    Tip(self, "Session", "Battlegrounds finished this session, plus Rank Points earned outside Battlegrounds.", "Session time includes queues and time outside Battlegrounds.", "Click to hide (/bl session).")
   end)
   footerBtn:SetScript("OnLeave", HideTip)
-  footerBtn:SetScript("OnClick", function() BGT.Slash("session") end)
+  footerBtn:SetScript("OnClick", function() BL.Slash("session") end)
   Draggable(footerBtn)
   t.footerBtn = footerBtn
 
@@ -371,17 +371,17 @@ local function Build()
     acc = acc + (elapsed or 0)
     if acc < 1 then return end
     acc = 0
-    BGT.Tick()
+    BL.Tick()
   end)
   -- keep ticking even while hidden so runs still close correctly
-  local ticker = CreateFrame("Frame", "BGTrackerTicker")
+  local ticker = CreateFrame("Frame", "BattleLedgerTicker")
   local acc2 = 0
   ticker:SetScript("OnUpdate", function(_, elapsed)
     if t:IsShown() then return end
     acc2 = acc2 + (elapsed or 0)
     if acc2 < 1 then return end
     acc2 = 0
-    BGT.Tick()
+    BL.Tick()
   end)
 
   t:Hide()
@@ -396,7 +396,7 @@ local function CompactRate(n, limit)
     if a >= 1000000 then return string.format("%s%.1fM", sign, a / 1000000) end
     return string.format("%s%.1fk", sign, a / 1000)
   end
-  return BGT.Thousands(n)
+  return BL.Thousands(n)
 end
 
 local function RepChars(text)
@@ -413,7 +413,7 @@ end
 
 local function RepAmount(n, compact)
   n = tonumber(n) or 0
-  local value = compact and CompactRate(n, 10000) or tostring(n < 0 and "-" or "") .. BGT.Thousands(math.abs(n))
+  local value = compact and CompactRate(n, 10000) or tostring(n < 0 and "-" or "") .. BL.Thousands(math.abs(n))
   local color = n < 0 and "|cffff5950" or (n > 0 and "|cff59ff59" or "|cffffffff")
   return color .. (n >= 0 and "+" or "") .. value .. "|r"
 end
@@ -451,9 +451,9 @@ local function FitRep(t, name, amount, width)
   return "..." .. suffix
 end
 
-function BGT.ShowReputationTooltip(owner)
+function BL.ShowReputationTooltip(owner)
   if not GameTooltip then return end
-  local run = BGT.DisplayRun()
+  local run = BL.DisplayRun()
   if not run then return end
   GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
   GameTooltip:SetText("Reputation", 1, 0.82, 0)
@@ -467,20 +467,20 @@ function BGT.ShowReputationTooltip(owner)
   end
 
   GameTooltip:AddLine("Current Battleground: " .. tostring(run.name or "Battleground"), 1, 0.82, 0)
-  local reps = BGT.RunRepList(run)
+  local reps = BL.RunRepList(run)
   local count = 0
   for _, r in ipairs(reps) do
     Line("  " .. tostring(r.faction), RepAmount(r.amount, false))
     count = count + 1
   end
-  local total = BGT.RunRepTotal(run)
+  local total = BL.RunRepTotal(run)
   if count == 0 then
     Line("Reputation gained", RepAmount(0, false))
   elseif count > 1 then
     Line("Total this Battleground", RepAmount(total, false))
   end
-  local rate = BGT.RepPerHour(run)
-  Line("Rep/hr", rate and BGT.Thousands(rate) or "-")
+  local rate = BL.RepPerHour(run)
+  Line("Rep/hr", rate and BL.Thousands(rate) or "-")
   if count > 1 then
     GameTooltip:AddLine("Rep/hr includes all factions in this Battleground.", 0.68, 0.62, 0.52, true)
   else
@@ -489,7 +489,7 @@ function BGT.ShowReputationTooltip(owner)
 
   GameTooltip:AddLine(" ")
   GameTooltip:AddLine("Session Reputation", 1, 0.82, 0)
-  local list, sessionTotal, unallocated = BGT.SessionReputationBreakdown(BGT.state.test)
+  local list, sessionTotal, unallocated = BL.SessionReputationBreakdown(BL.state.test)
   for _, r in ipairs(list) do
     Line("  " .. tostring(r.faction), RepAmount(r.amount, false))
   end
@@ -513,16 +513,16 @@ local function SetShown(obj, shown)
   if shown then obj:Show() else obj:Hide() end
 end
 
-function BGT.RefreshUI()
+function BL.RefreshUI()
   local t = frame
   if not t then return end
   local db = DB()
-  local run = BGT.DisplayRun()
-  local st = BGT.state
+  local run = BL.DisplayRun()
+  local st = BL.state
 
   -- title
   local title
-  if BGT.state.test then
+  if BL.state.test then
     title = (run and run.name or "Battleground") .. " (test)"
   elseif run then
     title = run.name or "Battleground"
@@ -575,24 +575,24 @@ function BGT.RefreshUI()
   for _, o in ipairs(t.body) do o:Show() end
 
   -- values
-  local testMode = BGT.state.test
-  local sample = testMode and BGT.SampleSession() or nil
+  local testMode = BL.state.test
+  local sample = testMode and BL.SampleSession() or nil
   local sessionHonor = db.honorRateMode == "session"
   local sessionRP = db.rpRateMode == "session"
   local honorRate, rankRate
-  if run then honorRate, rankRate = BGT.HonorPerHour(run), BGT.RPPerHour(run) end
+  if run then honorRate, rankRate = BL.HonorPerHour(run), BL.RPPerHour(run) end
   if sessionHonor then
-    honorRate = sample and (sample.honor * 3600 / sample.elapsed) or BGT.SessionHonorPerHour()
+    honorRate = sample and (sample.honor * 3600 / sample.elapsed) or BL.SessionHonorPerHour()
   end
   if sessionRP then
-    rankRate = sample and (sample.rp * 3600 / sample.elapsed) or BGT.SessionRPPerHour()
+    rankRate = sample and (sample.rp * 3600 / sample.elapsed) or BL.SessionRPPerHour()
   end
   t.hphLabel:SetText(sessionHonor and "Honor/hr (Sess)" or "Honor/hr (BG)")
   local modeColor = sessionHonor and GOLD or MUTED
   t.hphLabel:SetTextColor(modeColor[1], modeColor[2], modeColor[3])
 
   if run and run.rpTracked then
-    t.rpLabel:SetText("Rank Points |cff59ff59+" .. CompactRate(BGT.RunRP(run), 10000) .. "|r")
+    t.rpLabel:SetText("Rank Points |cff59ff59+" .. CompactRate(BL.RunRP(run), 10000) .. "|r")
   elseif run then
     t.rpLabel:SetText("Rank Points -")
   else
@@ -606,18 +606,18 @@ function BGT.RefreshUI()
   end
 
   if run then
-    t.time:SetText(BGT.FormatDuration(BGT.RunElapsed(run)))
+    t.time:SetText(BL.FormatDuration(BL.RunElapsed(run)))
     if not run.active and run.ended then t.time:SetTextColor(GREEN[1], GREEN[2], GREEN[3]) else t.time:SetTextColor(1, 1, 1) end
-    t.honor:SetText(BGT.Thousands(BGT.RunHonor(run)))
-    t.hph:SetText(honorRate and BGT.Thousands(honorRate) or "-")
-    t.hk:SetText(tostring(BGT.RunHK(run)))
-    t.kb:SetText(run.kbBoard ~= nil and tostring(BGT.RunKB(run)) or "-")
-    t.deaths:SetText(tostring(BGT.RunDeaths(run)))
+    t.honor:SetText(BL.Thousands(BL.RunHonor(run)))
+    t.hph:SetText(honorRate and BL.Thousands(honorRate) or "-")
+    t.hk:SetText(tostring(BL.RunHK(run)))
+    t.kb:SetText(run.kbBoard ~= nil and tostring(BL.RunKB(run)) or "-")
+    t.deaths:SetText(tostring(BL.RunDeaths(run)))
   else
     t.time:SetText("00:00")
     t.time:SetTextColor(1, 1, 1)
     t.honor:SetText("0")
-    t.hph:SetText(honorRate and BGT.Thousands(honorRate) or "-")
+    t.hph:SetText(honorRate and BL.Thousands(honorRate) or "-")
     t.hk:SetText("0")
     t.kb:SetText("-")
     t.deaths:SetText("0")
@@ -625,13 +625,13 @@ function BGT.RefreshUI()
 
   local y = 138
   if run then
-    local rph = BGT.RepPerHour(run)
+    local rph = BL.RepPerHour(run)
     local rateText = "Rep/hr: |cffffffff" .. (rph and CompactRate(rph, 100000) or "-") .. "|r"
     local rateWidth = math.ceil(MeasureRep(t, rateText)) + 2
     rateWidth = math.max(72, math.min(112, rateWidth))
     local leftWidth = WIDTH - 20 - 6 - rateWidth
 
-    local faction, amount = BGT.ActiveRepFaction(run)
+    local faction, amount = BL.ActiveRepFaction(run)
     t.repLabel:SetWidth(leftWidth)
     t.repLabel:SetText(FitRep(t, faction or "Reputation", amount, leftWidth))
     t.repLabel:ClearAllPoints()
@@ -649,7 +649,7 @@ function BGT.RefreshUI()
     t.repHover:SetSize(WIDTH - 12, 16)
     t.repHover:Show()
     if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(t.repHover) then
-      BGT.ShowReputationTooltip(t.repHover)
+      BL.ShowReputationTooltip(t.repHover)
     end
     y = y + 18
   else
@@ -670,15 +670,15 @@ function BGT.RefreshUI()
     t.footer:SetWordWrap(false)
     local n = tonumber(s.bgs) or 0
     t.footer:SetText(string.format("Session: %d BG%s | %dW-%dL | %s Honor", n, n == 1 and "" or "s",
-      tonumber(s.wins) or 0, tonumber(s.losses) or 0, BGT.Thousands(s.honor)))
+      tonumber(s.wins) or 0, tonumber(s.losses) or 0, BL.Thousands(s.honor)))
     t.footer:Show()
     t.footerRP:ClearAllPoints()
     t.footerRP:SetPoint("TOPLEFT", t, "TOPLEFT", 10, -(y + 20))
-    t.footerRP:SetText("RP: " .. BGT.Thousands(s.rp))
+    t.footerRP:SetText("RP: " .. BL.Thousands(s.rp))
     t.footerRP:Show()
     t.footerTime:ClearAllPoints()
     t.footerTime:SetPoint("TOPRIGHT", t, "TOPRIGHT", -10, -(y + 20))
-    t.footerTime:SetText("Time: " .. BGT.FormatDuration(sample and sample.elapsed or BGT.SessionElapsed()))
+    t.footerTime:SetText("Time: " .. BL.FormatDuration(sample and sample.elapsed or BL.SessionElapsed()))
     t.footerTime:Show()
     t.footerBtn:ClearAllPoints()
     t.footerBtn:SetPoint("TOPLEFT", t, "TOPLEFT", 6, -y)
@@ -700,24 +700,24 @@ end
 -- Show / hide
 ----------------------------------------------------------------------
 
-function BGT.CreateUI()
+function BL.CreateUI()
   Build()
-  BGT.RefreshUI()
+  BL.RefreshUI()
 end
 
-function BGT.ShowWindow()
+function BL.ShowWindow()
   local t = Build()
   DB().hidden = false
   t:Show()
-  BGT.RefreshUI()
+  BL.RefreshUI()
 end
 
-function BGT.HideWindow()
+function BL.HideWindow()
   if frame then frame:Hide() end
   DB().hidden = true
 end
 
-function BGT.ToggleWindow()
+function BL.ToggleWindow()
   local t = Build()
-  if t:IsShown() then BGT.HideWindow() else BGT.ShowWindow() end
+  if t:IsShown() then BL.HideWindow() else BL.ShowWindow() end
 end

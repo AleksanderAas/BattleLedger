@@ -1,18 +1,18 @@
--- BGTracker Core.lua
+-- BattleLedger Core.lua
 -- Battleground tracking logic for WoW: Forever (Classic-based client).
 -- Tracks time, honor, reputation, honorable kills, killing blows and deaths per battleground,
 -- keeps the last 25 runs and session totals. UI lives in UI.lua.
 
-local ADDON = "BGTracker"
-BGTracker = BGTracker or {}
-local BGT = BGTracker
+local ADDON = "BattleLedger"
+BattleLedger = BattleLedger or {}
+local BL = BattleLedger
 
 local HISTORY_MAX = 25
 local SCORE_INTERVAL = 10      -- seconds between scoreboard requests while in a BG
 local LEAVE_GRACE = 3          -- seconds to wait after leaving before closing a run (winner may arrive late)
 local RELOAD_GRACE = 180       -- a run saved this recently is resumed after /reload or disconnect
 
-BGT.HISTORY_MAX = HISTORY_MAX
+BL.HISTORY_MAX = HISTORY_MAX
 
 ----------------------------------------------------------------------
 -- Safe helpers
@@ -25,7 +25,7 @@ local function Now()
   end
   return 0
 end
-BGT.Now = Now
+BL.Now = Now
 
 local function WallClock()
   if type(time) == "function" then
@@ -48,8 +48,8 @@ local function SafeCall(fn, ...)
   return a, b, c, d, e
 end
 
-function BGT.Print(msg)
-  local line = "|cffffc733BGTracker|r: " .. tostring(msg)
+function BL.Print(msg)
+  local line = "|cffffc733BattleLedger|r: " .. tostring(msg)
   if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
     DEFAULT_CHAT_FRAME:AddMessage(line)
   elseif type(print) == "function" then
@@ -57,7 +57,7 @@ function BGT.Print(msg)
   end
 end
 
-function BGT.Thousands(n)
+function BL.Thousands(n)
   n = math.floor(Num(n) + 0.5)
   local sign = n < 0 and "-" or ""
   local s = tostring(math.abs(n))
@@ -65,7 +65,7 @@ function BGT.Thousands(n)
   return sign .. (out:gsub("^,", ""))
 end
 
-function BGT.FormatDuration(sec)
+function BL.FormatDuration(sec)
   sec = math.max(0, math.floor(Num(sec)))
   local h, m, s = math.floor(sec / 3600), math.floor(sec % 3600 / 60), sec % 60
   if h > 0 then return string.format("%d:%02d:%02d", h, m, s) end
@@ -94,7 +94,7 @@ local function FormatToPattern(fmt)
   end
   return "^" .. table.concat(parts) .. "$", captures
 end
-BGT.FormatToPattern = FormatToPattern
+BL.FormatToPattern = FormatToPattern
 
 local function MatchFormat(fmt, msg)
   local pat, caps = FormatToPattern(fmt)
@@ -228,8 +228,8 @@ local function MigrateSessionReputation(db)
 end
 
 local function InitDB()
-  if type(BGTrackerDB) ~= "table" then BGTrackerDB = {} end
-  local db = BGTrackerDB
+  if type(BattleLedgerDB) ~= "table" then BattleLedgerDB = {} end
+  local db = BattleLedgerDB
   for k, v in pairs(defaults) do
     if db[k] == nil then db[k] = v end
   end
@@ -255,16 +255,16 @@ local function InitDB()
     db.session.startedAt = start
   end
   MigrateSessionReputation(db)
-  BGT.db = db
+  BL.db = db
   return db
 end
-BGT.InitDB = InitDB
+BL.InitDB = InitDB
 
 ----------------------------------------------------------------------
 -- State
 ----------------------------------------------------------------------
 
-BGT.state = {
+BL.state = {
   run = nil,          -- active or last run shown
   inBG = false,
   test = false,
@@ -285,7 +285,7 @@ local function PlayerFactionIndex()
   return nil
 end
 
-function BGT.IsInBattleground()
+function BL.IsInBattleground()
   local inInstance, instanceType = SafeCall(IsInInstance)
   if inInstance and instanceType == "pvp" then return true end
   return false
@@ -302,7 +302,7 @@ local function InstanceID()
 end
 
 local function BGName()
-  if BGT.IsInBattleground() then
+  if BL.IsInBattleground() then
     local name, kind = SafeCall(GetInstanceInfo)
     if kind == "pvp" and type(name) == "string" and name ~= "" then return name end
   end
@@ -322,7 +322,7 @@ end
 
 local function EnsureRunID(run)
   if run.id then return run.id end
-  local db = BGT.db
+  local db = BL.db
   if db then
     db.runSeq = Num(db.runSeq) + 1
     run.id = tostring(WallClock()) .. "-" .. tostring(db.runSeq)
@@ -376,39 +376,39 @@ end
 -- Derived values
 ----------------------------------------------------------------------
 
-function BGT.RunElapsed(run)
+function BL.RunElapsed(run)
   if not run then return 0 end
   if not run.active then return Num(run.elapsed) end
   return math.max(0, Num(run.baseElapsed) + (Now() - Num(run.baseAt)))
 end
 
-function BGT.RunHonor(run)
+function BL.RunHonor(run)
   if not run then return 0 end
   return math.max(Num(run.honorChat), Num(run.honorBoard), Num(run.honorSess))
 end
 
-function BGT.RunHK(run)
+function BL.RunHK(run)
   if not run then return 0 end
   return math.max(Num(run.hkBoard), Num(run.hkSess))
 end
 
-function BGT.RunKB(run)
+function BL.RunKB(run)
   return run and Num(run.kbBoard) or 0
 end
 
-function BGT.RunDeaths(run)
+function BL.RunDeaths(run)
   if not run then return 0 end
   return math.max(Num(run.deathsBoard), Num(run.deathsLocal))
 end
 
-function BGT.RunRepTotal(run)
+function BL.RunRepTotal(run)
   if not run or type(run.rep) ~= "table" then return 0 end
   local total = 0
   for _, v in pairs(run.rep) do total = total + Num(v) end
   return total
 end
 
-function BGT.RunRepList(run)
+function BL.RunRepList(run)
   local list = {}
   if not run or type(run.repOrder) ~= "table" then return list end
   for _, faction in ipairs(run.repOrder) do
@@ -417,16 +417,16 @@ function BGT.RunRepList(run)
   return list
 end
 
-function BGT.HonorPerHour(run)
-  local e = BGT.RunElapsed(run)
+function BL.HonorPerHour(run)
+  local e = BL.RunElapsed(run)
   if e < 30 then return nil end
-  return BGT.RunHonor(run) * 3600 / e
+  return BL.RunHonor(run) * 3600 / e
 end
 
-function BGT.RepPerHour(run)
-  local e = BGT.RunElapsed(run)
+function BL.RepPerHour(run)
+  local e = BL.RunElapsed(run)
   if e < 30 then return nil end
-  return BGT.RunRepTotal(run) * 3600 / e
+  return BL.RunRepTotal(run) * 3600 / e
 end
 
 ----------------------------------------------------------------------
@@ -452,7 +452,7 @@ local function CharacterKey()
   return tostring(PlayerName() or "player") .. "-" .. tostring(type(realm) == "string" and realm or "")
 end
 
-function BGT.ReadRankPoints()
+function BL.ReadRankPoints()
   local mf = C_MajorFactions
   if type(mf) ~= "table" or type(mf.GetMajorFactionProgressionInfo) ~= "function" then return nil end
   local info = SafeCall(mf.GetMajorFactionProgressionInfo, RANK_FACTION)
@@ -472,24 +472,24 @@ function BGT.ReadRankPoints()
   end
   return base + earned, level, earned, PlainRank(info.renownLevelThreshold)
 end
-BGT.RANK_FACTION = RANK_FACTION
+BL.RANK_FACTION = RANK_FACTION
 
 local function NewSession()
   return { bgs = 0, wins = 0, losses = 0, honor = 0, rep = 0, reputation = {}, rp = 0, outsideRP = 0 }
 end
 
 local function EnsureSessionStarted()
-  local db = BGT.db
+  local db = BL.db
   if db and type(db.session.startedAt) ~= "number" then
     db.session.startedAt = WallClock()
   end
 end
 
-function BGT.PollRankPoints()
-  local db = BGT.db
+function BL.PollRankPoints()
+  local db = BL.db
   if not db then return false end
-  local st = BGT.state
-  local total, level = BGT.ReadRankPoints()
+  local st = BL.state
+  local total, level = BL.ReadRankPoints()
   st.rankAvailable = total ~= nil
   if total == nil then return false end
   local key = CharacterKey()
@@ -514,27 +514,27 @@ function BGT.PollRankPoints()
   return true
 end
 
-function BGT.RunRP(run)
+function BL.RunRP(run)
   return run and Num(run.rp) or 0
 end
 
-function BGT.RPPerHour(run)
-  local e = BGT.RunElapsed(run)
+function BL.RPPerHour(run)
+  local e = BL.RunElapsed(run)
   if e < 30 then return nil end
-  return BGT.RunRP(run) * 3600 / e
+  return BL.RunRP(run) * 3600 / e
 end
 
-function BGT.SessionElapsed()
-  local db = BGT.db
+function BL.SessionElapsed()
+  local db = BL.db
   local start = db and db.session and db.session.startedAt
   if type(start) ~= "number" then return 0 end
   return math.max(0, WallClock() - start)
 end
 
 local function Contribution(run, kind)
-  if kind == "rp" then return math.max(0, BGT.RunRP(run) - Num(run.sessionRPBase)) end
-  if kind == "rep" then return BGT.RunRepTotal(run) - Num(run.sessionRepBase) end
-  return math.max(0, BGT.RunHonor(run) - Num(run.sessionHonorBase))
+  if kind == "rp" then return math.max(0, BL.RunRP(run) - Num(run.sessionRPBase)) end
+  if kind == "rep" then return BL.RunRepTotal(run) - Num(run.sessionRepBase) end
+  return math.max(0, BL.RunHonor(run) - Num(run.sessionHonorBase))
 end
 
 -- Live totals include the current Battleground before it is saved to history.
@@ -542,7 +542,7 @@ end
 local function LiveContribution(run, kind)
   local c = Contribution(run, kind)
   if run.recorded then
-    local db = BGT.db
+    local db = BL.db
     local previous = db and run.id and db.recordedRuns[run.id]
     if type(previous) ~= "table" or Num(previous.sessionSeq) ~= Num(db.session.seq) then return 0 end
     return c - Num(previous[kind])
@@ -550,11 +550,11 @@ local function LiveContribution(run, kind)
   return c
 end
 
-function BGT.SessionTotals()
-  local db = BGT.db
+function BL.SessionTotals()
+  local db = BL.db
   local s = db and db.session or NewSession()
   local honor, rp = Num(s.honor), Num(s.rp)
-  local run = BGT.state.run
+  local run = BL.state.run
   if run and not run.saved and not run.test then
     honor = honor + LiveContribution(run, "honor")
     rp = rp + LiveContribution(run, "rp")
@@ -562,21 +562,21 @@ function BGT.SessionTotals()
   return honor, rp
 end
 
-function BGT.SessionHonorPerHour()
-  local e = BGT.SessionElapsed()
+function BL.SessionHonorPerHour()
+  local e = BL.SessionElapsed()
   if e < 30 then return nil end
-  local honor = BGT.SessionTotals()
+  local honor = BL.SessionTotals()
   return honor * 3600 / e
 end
 
-function BGT.SessionRPPerHour()
-  local e = BGT.SessionElapsed()
+function BL.SessionRPPerHour()
+  local e = BL.SessionElapsed()
   if e < 30 then return nil end
-  local _, rp = BGT.SessionTotals()
+  local _, rp = BL.SessionTotals()
   return rp * 3600 / e
 end
 
-function BGT.SampleSession()
+function BL.SampleSession()
   return {
     bgs = 3, wins = 2, losses = 1, honor = 4820, rep = 850, rp = 325,
     outsideRP = 0, elapsed = 3600,
@@ -584,34 +584,34 @@ function BGT.SampleSession()
   }
 end
 
-function BGT.ToggleRate(kind)
-  local db = BGT.db or InitDB()
+function BL.ToggleRate(kind)
+  local db = BL.db or InitDB()
   local key = kind == "rp" and "rpRateMode" or "honorRateMode"
   db[key] = db[key] == "session" and "bg" or "session"
-  BGT.RefreshUI()
+  BL.RefreshUI()
 end
 
 local function ResetSession()
-  local db = BGT.db or InitDB()
-  BGT.PollRankPoints()
+  local db = BL.db or InitDB()
+  BL.PollRankPoints()
   db.sessionSeq = Num(db.sessionSeq) + 1
   db.session = NewSession()
   db.session.seq = db.sessionSeq
-  local run = BGT.state.run
+  local run = BL.state.run
   if run and not run.saved then
     -- Only gains after this reset belong to the new session.
-    run.sessionHonorBase = BGT.RunHonor(run)
-    run.sessionRPBase = BGT.RunRP(run)
-    run.sessionRepBase = BGT.RunRepTotal(run)
+    run.sessionHonorBase = BL.RunHonor(run)
+    run.sessionRPBase = BL.RunRP(run)
+    run.sessionRepBase = BL.RunRepTotal(run)
     run.sessionRepFactionBase = CopyFactionRep(run.rep)
-    if BGT.state.inBG then db.session.startedAt = WallClock() end
+    if BL.state.inBG then db.session.startedAt = WallClock() end
   end
 end
 
-function BGT.SessionReputation()
-  local db = BGT.db
+function BL.SessionReputation()
+  local db = BL.db
   local rep = db and Num(db.session.rep) or 0
-  local run = BGT.state.run
+  local run = BL.state.run
   if run and not run.saved and not run.test then
     rep = rep + LiveContribution(run, "rep")
   end
@@ -624,7 +624,7 @@ local function RunFactionContribution(run)
   return out
 end
 
-function BGT.ActiveRepFaction(run)
+function BL.ActiveRepFaction(run)
   if not run or type(run.rep) ~= "table" then return nil, 0 end
   local faction = run.lastRepFaction
   if not faction or run.rep[faction] == nil then
@@ -640,16 +640,16 @@ function BGT.ActiveRepFaction(run)
   return faction, Num(run.rep[faction])
 end
 
-function BGT.SessionReputationBreakdown(sample)
-  local db = BGT.db
+function BL.SessionReputationBreakdown(sample)
+  local db = BL.db
   local map, total = {}, 0
   if sample then
-    map = CopyFactionRep(BGT.SampleSession().reputation)
-    total = BGT.SampleSession().rep
+    map = CopyFactionRep(BL.SampleSession().reputation)
+    total = BL.SampleSession().rep
   elseif db then
     map = CopyFactionRep(db.session.reputation)
-    total = BGT.SessionReputation()
-    local run = BGT.state.run
+    total = BL.SessionReputation()
+    local run = BL.state.run
     if run and not run.saved and not run.test then
       if not run.recorded then
         -- A legacy run reset mid-session has no per-faction baseline.
@@ -679,9 +679,9 @@ function BGT.SessionReputationBreakdown(sample)
 end
 
 -- The run the window should display (test run wins while previewing).
-function BGT.DisplayRun()
-  if BGT.state.test and BGT.testRun then return BGT.testRun end
-  return BGT.state.run or (BGT.db and BGT.db.last) or nil
+function BL.DisplayRun()
+  if BL.state.test and BL.testRun then return BL.testRun end
+  return BL.state.run or (BL.db and BL.db.last) or nil
 end
 
 ----------------------------------------------------------------------
@@ -695,8 +695,8 @@ local function NameMatches(scoreName, player)
   return short == player
 end
 
-function BGT.ReadScoreboard()
-  local run = BGT.state.run
+function BL.ReadScoreboard()
+  local run = BL.state.run
   if not run or run.saved then return false end
   local n = tonumber(SafeCall(GetNumBattlefieldScores)) or 0
   if n <= 0 or type(GetBattlefieldScore) ~= "function" then return false end
@@ -717,21 +717,21 @@ function BGT.ReadScoreboard()
       if tonumber(kb) then run.kbBoard = math.max(Num(run.kbBoard), tonumber(kb)) end
       if tonumber(deaths) then run.deathsBoard = math.max(Num(run.deathsBoard), tonumber(deaths)) end
       run.scoreSeen = { honor = Num(honor), hk = Num(hk), kb = Num(kb), deaths = Num(deaths) }
-      BGT.RefreshUI()
+      BL.RefreshUI()
       return true
     end
   end
   return false
 end
 
-function BGT.RequestScore(force)
-  if not BGT.state.inBG then return end
+function BL.RequestScore(force)
+  if not BL.state.inBG then return end
   local t = Now()
-  if not force and (t - BGT.state.lastScoreRequest) < SCORE_INTERVAL then return end
-  BGT.state.lastScoreRequest = t
+  if not force and (t - BL.state.lastScoreRequest) < SCORE_INTERVAL then return end
+  BL.state.lastScoreRequest = t
   if type(RequestBattlefieldScoreData) == "function" then
     pcall(RequestBattlefieldScoreData)
-    BGT.state.scoreRequested = true
+    BL.state.scoreRequested = true
   elseif type(SetBattlefieldScoreFaction) == "function" then
     -- Classic fallback: asking for "all factions" refreshes the score data.
     pcall(SetBattlefieldScoreFaction, nil)
@@ -743,30 +743,30 @@ end
 ----------------------------------------------------------------------
 
 local function PersistActive()
-  local db = BGT.db
+  local db = BL.db
   if not db then return end
-  if BGT.state.pendingLogin and not BGT.state.run then
-    db.active = BGT.state.pendingLogin
+  if BL.state.pendingLogin and not BL.state.run then
+    db.active = BL.state.pendingLogin
     return
   end
-  local run = BGT.state.run
-  if run and not run.saved and (BGT.state.inBG or BGT.state.leftAt ~= nil) then
-    if run.active then run.elapsed = BGT.RunElapsed(run) end
+  local run = BL.state.run
+  if run and not run.saved and (BL.state.inBG or BL.state.leftAt ~= nil) then
+    if run.active then run.elapsed = BL.RunElapsed(run) end
     run.wallSaved = WallClock()
     db.active = run
-  elseif not run and not BGT.state.zoneChecked and db.active then
+  elseif not run and not BL.state.zoneChecked and db.active then
     -- Keep the saved run until the first location check after login.
   else
     db.active = nil
   end
 end
-BGT.PersistActive = PersistActive
+BL.PersistActive = PersistActive
 
-function BGT.StartRun(resumed)
-  local st = BGT.state
+function BL.StartRun(resumed)
+  local st = BL.state
   st.test = false
   -- Attribute any pending rank change before opening a new run.
-  if not resumed then BGT.PollRankPoints() end
+  if not resumed then BL.PollRankPoints() end
   EnsureSessionStarted()
   if resumed and type(resumed) == "table" then
     st.run = resumed
@@ -779,7 +779,7 @@ function BGT.StartRun(resumed)
     resumed.baseElapsed = Num(resumed.elapsed)
     resumed.baseAt = Now()
   else
-    if st.run and st.run.active then BGT.FinishRun("left") end
+    if st.run and st.run.active then BL.FinishRun("left") end
     local prev = st.run
     st.run = NewRun(BGName())
     if prev and prev.scoreSeen then
@@ -801,13 +801,13 @@ function BGT.StartRun(resumed)
   if st.run.name == "Battleground" then st.run.name = BGName() end
   st.run.character = st.run.character or CharacterKey()
   if st.run.rp == nil then st.run.rp = 0 end
-  BGT.PollRankPoints()
-  BGT.state.lastScoreRequest = -1000
-  BGT.RequestScore(true)
-  BGT.ReadScoreboard()
+  BL.PollRankPoints()
+  BL.state.lastScoreRequest = -1000
+  BL.RequestScore(true)
+  BL.ReadScoreboard()
   PersistActive()
-  if BGT.db and BGT.db.autoShow and BGT.ShowWindow then BGT.ShowWindow() end
-  BGT.RefreshUI()
+  if BL.db and BL.db.autoShow and BL.ShowWindow then BL.ShowWindow() end
+  BL.RefreshUI()
 end
 
 local function DetermineResult(run, winner)
@@ -819,8 +819,8 @@ end
 
 local RecoverRecorded
 
-function BGT.CheckWinner()
-  local run = BGT.state.run
+function BL.CheckWinner()
+  local run = BL.state.run
   if not run or not run.active then return end
   local winner = SafeCall(GetBattlefieldWinner)
   if winner == nil then return end
@@ -829,16 +829,16 @@ function BGT.CheckWinner()
   if run.recoveryCandidate then
     local candidate = run.recoveryCandidate
     run.recoveryCandidate = nil
-    local prev = BGT.db and BGT.db.last
+    local prev = BL.db and BL.db.last
     if prev and prev.id == candidate and prev.saved and prev.winner ~= nil
        and tonumber(prev.winner) == tonumber(winner)
        and (WallClock() - Num(run.wallStart)) <= LEAVE_GRACE
-       and BGT.RunHonor(run) == 0 and BGT.RunRP(run) == 0 and BGT.RunRepTotal(run) == 0
+       and BL.RunHonor(run) == 0 and BL.RunRP(run) == 0 and BL.RunRepTotal(run) == 0
        and not (run.matchStart and prev.matchStart and math.abs(run.matchStart - prev.matchStart) > 10) then
-      BGT.state.run = prev
+      BL.state.run = prev
       prev.active = false
-      if BGT.db.active == run then BGT.db.active = nil end
-      BGT.RefreshUI()
+      if BL.db.active == run then BL.db.active = nil end
+      BL.RefreshUI()
       return
     end
   end
@@ -846,30 +846,30 @@ function BGT.CheckWinner()
   run.result = DetermineResult(run, winner) or run.result
   if not run.ended then
     run.ended = true
-    run.elapsed = BGT.RunElapsed(run)
+    run.elapsed = BL.RunElapsed(run)
     run.active = false
-    if BGT.state.inBG then run.endRuntime = InstanceRuntime() end
-    BGT.PollRankPoints()
-    BGT.RequestScore(true)
-    BGT.ReadScoreboard()
+    if BL.state.inBG then run.endRuntime = InstanceRuntime() end
+    BL.PollRankPoints()
+    BL.RequestScore(true)
+    BL.ReadScoreboard()
   end
-  BGT.RefreshUI()
+  BL.RefreshUI()
 end
 
-function BGT.FinishRun(reason)
-  local st = BGT.state
+function BL.FinishRun(reason)
+  local st = BL.state
   local run = st.run
   if not run or run.test then return end
   if run.saved or run.finalizing then return end
   run.finalizing = true
   if run.active then
-    run.elapsed = BGT.RunElapsed(run)
+    run.elapsed = BL.RunElapsed(run)
     run.active = false
   end
   -- one last scoreboard and rank read if data is still around
   if not run.closingPrevious then
-    pcall(BGT.ReadScoreboard)
-    if BGT.state.inBG then BGT.PollRankPoints() end
+    pcall(BL.ReadScoreboard)
+    if BL.state.inBG then BL.PollRankPoints() end
   end
   run.closingPrevious = nil
   run.saved = true
@@ -878,7 +878,7 @@ function BGT.FinishRun(reason)
   run.savedWall = WallClock()
   if not run.result then run.result = "-" end
 
-  local db = BGT.db
+  local db = BL.db
   if db then
     local id = EnsureRunID(run)
     local previous = db.recordedRuns[id]
@@ -895,13 +895,13 @@ function BGT.FinishRun(reason)
       name = run.name,
       result = run.result,
       elapsed = math.floor(Num(run.elapsed)),
-      honor = BGT.RunHonor(run),
-      rp = run.rpTracked and BGT.RunRP(run) or nil,
-      rep = BGT.RunRepTotal(run),
-      repList = BGT.RunRepList(run),
-      hk = BGT.RunHK(run),
-      kb = BGT.RunKB(run),
-      deaths = BGT.RunDeaths(run),
+      honor = BL.RunHonor(run),
+      rp = run.rpTracked and BL.RunRP(run) or nil,
+      rep = BL.RunRepTotal(run),
+      repList = BL.RunRepList(run),
+      hk = BL.RunHK(run),
+      kb = BL.RunKB(run),
+      deaths = BL.RunDeaths(run),
       date = WallClock(),
       reason = reason,
     }
@@ -952,13 +952,13 @@ function BGT.FinishRun(reason)
     db.last = run
     if db.active == run or (type(db.active) == "table" and db.active.id == id) then db.active = nil end
   end
-  BGT.RefreshUI()
+  BL.RefreshUI()
 end
 
 -- Find a previously recorded match if a loading screen or reload made the
 -- client briefly report that the player had left the same Battleground.
 RecoverRecorded = function()
-  local db = BGT.db
+  local db = BL.db
   local prev = db and db.last
   if type(prev) ~= "table" or not prev.saved or not SameBG(prev) then return nil end
   if prev.character and prev.character ~= CharacterKey() then return nil end
@@ -990,10 +990,10 @@ RecoverRecorded = function()
 end
 
 -- Called on zone changes / login.
-function BGT.CheckZone()
-  local st = BGT.state
-  local db = BGT.db
-  local inBG = BGT.IsInBattleground()
+function BL.CheckZone()
+  local st = BL.state
+  local db = BL.db
+  local inBG = BL.IsInBattleground()
   local firstCheck = not st.zoneChecked
   st.zoneChecked = true
 
@@ -1026,13 +1026,13 @@ function BGT.CheckZone()
       local rt = InstanceRuntime()
       local consistent = not (rt and previous.matchStart) or math.abs(WallClock() - rt - previous.matchStart) <= 10
       if consistent then
-        BGT.StartRun(previous)
+        BL.StartRun(previous)
         return
       end
     end
 
     -- entering a (new) BG
-    if st.run and not st.run.saved then BGT.FinishRun("left") end
+    if st.run and not st.run.saved then BL.FinishRun("left") end
     st.leftAt = nil
     local resume = nil
     local saved = db and db.active
@@ -1050,7 +1050,7 @@ function BGT.CheckZone()
         st.run = saved
         saved.active = false
         saved.closingPrevious = true
-        BGT.FinishRun("left")
+        BL.FinishRun("left")
         st.run = nil
       end
     elseif type(saved) == "table" and not saved.saved then
@@ -1059,7 +1059,7 @@ function BGT.CheckZone()
         st.run = saved
         saved.active = false
         saved.closingPrevious = true
-        BGT.FinishRun("left")
+        BL.FinishRun("left")
         st.run = nil
       end
     end
@@ -1091,9 +1091,9 @@ function BGT.CheckZone()
         end
       end
     end
-    BGT.StartRun(resume)
-    if not resume and recoveryCandidate and BGT.state.run then
-      BGT.state.run.recoveryCandidate = recoveryCandidate
+    BL.StartRun(resume)
+    if not resume and recoveryCandidate and BL.state.run then
+      BL.state.run.recoveryCandidate = recoveryCandidate
     end
   else
     if st.pendingLogin then
@@ -1104,7 +1104,7 @@ function BGT.CheckZone()
       end
     end
     if st.inBG then
-      BGT.PollRankPoints()
+      BL.PollRankPoints()
       st.inBG = false
       st.leftAt = Now()
       local run = st.run
@@ -1113,21 +1113,21 @@ function BGT.CheckZone()
       PersistActive()
       -- finish right away if the result is known, otherwise give the winner a moment to arrive
       if run and (not run.active or run.result) then
-        BGT.FinishRun("left")
+        BL.FinishRun("left")
         st.leftAt = nil
-        if BGT.db then BGT.db.active = nil end
-        if BGT.db and BGT.db.hideWhenClosed and BGT.HideWindow then BGT.HideWindow() end
+        if BL.db then BL.db.active = nil end
+        if BL.db and BL.db.hideWhenClosed and BL.HideWindow then BL.HideWindow() end
       end
-      BGT.RefreshUI()
+      BL.RefreshUI()
     end
   end
 end
 
 -- periodic housekeeping (called about once per second)
-function BGT.Tick()
-  local st = BGT.state
-  if st.pendingLogin and BGT.IsInBattleground() then
-    BGT.CheckZone()
+function BL.Tick()
+  local st = BL.state
+  if st.pendingLogin and BL.IsInBattleground() then
+    BL.CheckZone()
   end
   if st.pendingLogin then
     st.pendingLoginTicks = (st.pendingLoginTicks or 0) + 1
@@ -1137,8 +1137,8 @@ function BGT.Tick()
       if not st.run and type(pending) == "table" and not pending.saved then
         st.run = pending
         -- Preserve a delayed result only if this run was already in its leave grace period.
-        if pending.leaving then BGT.CheckWinner() end
-        BGT.FinishRun("left")
+        if pending.leaving then BL.CheckWinner() end
+        BL.FinishRun("left")
       end
     end
   end
@@ -1150,12 +1150,12 @@ function BGT.Tick()
       if rt then current.matchStart = WallClock() - rt end
     end
   end
-  BGT.PollRankPoints()
+  BL.PollRankPoints()
   if st.inBG then
-    BGT.CheckWinner()
+    BL.CheckWinner()
     local run = st.run
     if run and run.active then
-      BGT.RequestScore(false)
+      BL.RequestScore(false)
       -- session HK safety net
       local hk = SessionHK()
       if hk and run.hkSessBase then
@@ -1166,20 +1166,20 @@ function BGT.Tick()
   elseif st.leftAt then
     if Now() - st.leftAt >= LEAVE_GRACE then
       st.leftAt = nil
-      BGT.CheckWinner()
-      BGT.FinishRun("left")
-      if BGT.db and BGT.db.hideWhenClosed and BGT.HideWindow then BGT.HideWindow() end
+      BL.CheckWinner()
+      BL.FinishRun("left")
+      if BL.db and BL.db.hideWhenClosed and BL.HideWindow then BL.HideWindow() end
     end
   end
   if not st.pendingLogin then PersistActive() end
-  BGT.RefreshUI()
+  BL.RefreshUI()
 end
 
 ----------------------------------------------------------------------
 -- Chat parsing
 ----------------------------------------------------------------------
 
-function BGT.ParseHonorMessage(msg)
+function BL.ParseHonorMessage(msg)
   if type(msg) ~= "string" then return 0 end
   for _, fmt in ipairs({ _G.COMBATLOG_HONORGAIN, _G.COMBATLOG_HONORAWARD }) do
     local caps = MatchFormat(fmt, msg)
@@ -1197,7 +1197,7 @@ function BGT.ParseHonorMessage(msg)
   return ToNumber(n) or 0
 end
 
-function BGT.ParseRepMessage(msg)
+function BL.ParseRepMessage(msg)
   if type(msg) ~= "string" then return nil end
   local caps = MatchFormat(_G.FACTION_STANDING_INCREASED, msg)
   if caps and caps[1] and ToNumber(caps[2]) then return caps[1], ToNumber(caps[2]) end
@@ -1232,74 +1232,74 @@ handlers.ADDON_LOADED = function(name)
 end
 
 handlers.PLAYER_LOGIN = function()
-  if not BGT.db then InitDB() end
-  if BGT.CreateUI then BGT.CreateUI() end
-  BGT.CheckZone()
-  if not BGT.state.inBG and BGT.db.last and BGT.db.autoShow and BGT.ShowWindow and BGT.db.lastShown then
-    BGT.ShowWindow()
+  if not BL.db then InitDB() end
+  if BL.CreateUI then BL.CreateUI() end
+  BL.CheckZone()
+  if not BL.state.inBG and BL.db.last and BL.db.autoShow and BL.ShowWindow and BL.db.lastShown then
+    BL.ShowWindow()
   end
 end
 
-handlers.PLAYER_ENTERING_WORLD = function() BGT.CheckZone() end
-handlers.ZONE_CHANGED_NEW_AREA = function() BGT.CheckZone() end
+handlers.PLAYER_ENTERING_WORLD = function() BL.CheckZone() end
+handlers.ZONE_CHANGED_NEW_AREA = function() BL.CheckZone() end
 
 handlers.UPDATE_BATTLEFIELD_STATUS = function()
-  BGT.CheckZone()
-  BGT.CheckWinner()
+  BL.CheckZone()
+  BL.CheckWinner()
 end
 
 handlers.UPDATE_BATTLEFIELD_SCORE = function()
-  BGT.ReadScoreboard()
-  BGT.CheckWinner()
+  BL.ReadScoreboard()
+  BL.CheckWinner()
 end
 
 handlers.PLAYER_LOGOUT = function()
-  BGT.PollRankPoints()
+  BL.PollRankPoints()
   PersistActive()
 end
 
 local function RankChanged()
-  if not BGT.db then return end
-  BGT.CheckWinner()
-  if BGT.PollRankPoints() then
+  if not BL.db then return end
+  BL.CheckWinner()
+  if BL.PollRankPoints() then
     PersistActive()
-    BGT.RefreshUI()
+    BL.RefreshUI()
   end
 end
 handlers.UPDATE_FACTION = RankChanged
 handlers.MAJOR_FACTION_RENOWN_LEVEL_CHANGED = RankChanged
 
 handlers.CHAT_MSG_COMBAT_HONOR_GAIN = function(msg)
-  local run = BGT.state.run
+  local run = BL.state.run
   if not run or not run.active then return end
-  local n = BGT.ParseHonorMessage(msg)
+  local n = BL.ParseHonorMessage(msg)
   if n and n > 0 then
     run.honorChat = Num(run.honorChat) + n
-    BGT.RefreshUI()
+    BL.RefreshUI()
   end
 end
 
 handlers.CHAT_MSG_COMBAT_FACTION_CHANGE = function(msg)
-  local run = BGT.state.run
+  local run = BL.state.run
   if not run or not run.active then return end
-  local faction, amount = BGT.ParseRepMessage(msg)
+  local faction, amount = BL.ParseRepMessage(msg)
   if faction and amount then
     AddRep(run, faction, amount)
-    BGT.RefreshUI()
+    BL.RefreshUI()
   end
 end
 
 handlers.PLAYER_DEAD = function()
-  local run = BGT.state.run
-  if run and run.active and BGT.state.inBG then
+  local run = BL.state.run
+  if run and run.active and BL.state.inBG then
     run.deathsLocal = Num(run.deathsLocal) + 1
-    BGT.RefreshUI()
+    BL.RefreshUI()
   end
 end
 
-BGT.handlers = handlers
+BL.handlers = handlers
 
-function BGT.OnEvent(event, ...)
+function BL.OnEvent(event, ...)
   local h = handlers[event]
   if h then h(...) end
 end
@@ -1312,9 +1312,9 @@ local function ResultText(r)
   if r == "W" then return "Win" elseif r == "L" then return "Loss" end
   return "?"
 end
-BGT.ResultText = ResultText
+BL.ResultText = ResultText
 
-function BGT.MakeTestRun()
+function BL.MakeTestRun()
   local run = NewRun("Warsong Gulch")
   run.active = false
   run.ended = true
@@ -1330,42 +1330,42 @@ function BGT.MakeTestRun()
   run.repOrder = { "Stormpike Guard", "Silverwing Sentinels" }
   run.lastRepFaction = "Silverwing Sentinels"
   run.test = true
-  BGT.testRun = run
+  BL.testRun = run
   return run
 end
 
-function BGT.Slash(input)
+function BL.Slash(input)
   input = tostring(input or ""):gsub("^%s+", ""):gsub("%s+$", "")
   local cmd = input:lower():match("^(%S*)") or ""
-  local db = BGT.db or InitDB()
+  local db = BL.db or InitDB()
   if cmd == "" then
-    if BGT.ToggleWindow then BGT.ToggleWindow() end
+    if BL.ToggleWindow then BL.ToggleWindow() end
   elseif cmd == "test" then
-    if BGT.state.test then
-      BGT.state.test = false
-      BGT.Print("Test preview off.")
+    if BL.state.test then
+      BL.state.test = false
+      BL.Print("Test preview off.")
     else
-      BGT.MakeTestRun()
-      BGT.state.test = true
+      BL.MakeTestRun()
+      BL.state.test = true
       if db.collapsed then db.collapsed = false end
-      if BGT.ShowWindow then BGT.ShowWindow() end
-      BGT.Print("Showing sample Battleground data. Type /bgt test again to leave preview.")
+      if BL.ShowWindow then BL.ShowWindow() end
+      BL.Print("Showing sample Battleground data. Type /bl test again to leave preview.")
     end
-    BGT.RefreshUI()
+    BL.RefreshUI()
   elseif cmd == "lock" then
     db.locked = not db.locked
-    BGT.Print(db.locked and "Window locked." or "Window unlocked.")
-    BGT.RefreshUI()
+    BL.Print(db.locked and "Window locked." or "Window unlocked.")
+    BL.RefreshUI()
   elseif cmd == "reset" then
     local what = input:lower():match("^%S+%s+(%S+)")
     if what == "session" then
       ResetSession()
-      BGT.Print("Session totals reset.")
+      BL.Print("Session totals reset.")
     elseif what == "history" then
       db.history = {}
-      BGT.Print("History cleared.")
+      BL.Print("History cleared.")
     else
-      local run = BGT.state.run
+      local run = BL.state.run
       if run and run.active then
         run.honorChat, run.honorBoard, run.honorSess = 0, nil, 0
         run.hkBoard, run.kbBoard, run.deathsBoard = nil, nil, nil
@@ -1374,22 +1374,22 @@ function BGT.Slash(input)
         run.rep, run.repOrder = {}, {}
         run.lastRepFaction = nil
         run.sessionRepFactionBase = nil
-        BGT.PollRankPoints()
+        BL.PollRankPoints()
         run.rp = 0
         run.sessionHonorBase, run.sessionRPBase, run.sessionRepBase = nil, nil, nil
         run.baseElapsed, run.baseAt = 0, Now()
-        BGT.Print("Current Battleground stats reset.")
+        BL.Print("Current Battleground stats reset.")
       else
         ResetSession()
-        BGT.Print("Session totals reset.")
+        BL.Print("Session totals reset.")
       end
     end
-    BGT.RefreshUI()
+    BL.RefreshUI()
   elseif cmd == "history" then
     if #db.history == 0 then
-      BGT.Print("No Battlegrounds recorded yet.")
+      BL.Print("No Battlegrounds recorded yet.")
     else
-      BGT.Print("Recent Battlegrounds:")
+      BL.Print("Recent Battlegrounds:")
       for i, e in ipairs(db.history) do
         local repTxt = ""
         if type(e.repList) == "table" and #e.repList > 0 then
@@ -1397,55 +1397,56 @@ function BGT.Slash(input)
           for _, r in ipairs(e.repList) do parts[#parts + 1] = string.format("%s %+d", tostring(r.faction), Num(r.amount)) end
           repTxt = " | " .. table.concat(parts, ", ")
         end
-        local rpTxt = e.rp and (" | " .. BGT.Thousands(e.rp) .. " RP") or ""
-    BGT.Print(string.format("%d. %s [%s] %s | %s Honor%s%s | HK %d / KB %d / D %d",
-          i, tostring(e.name), ResultText(e.result), BGT.FormatDuration(e.elapsed),
-          BGT.Thousands(e.honor), rpTxt, repTxt, Num(e.hk), Num(e.kb), Num(e.deaths)))
+        local rpTxt = e.rp and (" | " .. BL.Thousands(e.rp) .. " RP") or ""
+    BL.Print(string.format("%d. %s [%s] %s | %s Honor%s%s | HK %d / KB %d / D %d",
+          i, tostring(e.name), ResultText(e.result), BL.FormatDuration(e.elapsed),
+          BL.Thousands(e.honor), rpTxt, repTxt, Num(e.hk), Num(e.kb), Num(e.deaths)))
       end
     end
   elseif cmd == "honor" then
-    BGT.ToggleRate("honor")
+    BL.ToggleRate("honor")
   elseif cmd == "rp" then
-    BGT.ToggleRate("rp")
+    BL.ToggleRate("rp")
   elseif cmd == "session" then
     db.showSession = not db.showSession
-    BGT.Print(db.showSession and "Session footer shown." or "Session footer hidden.")
-    BGT.RefreshUI()
+    BL.Print(db.showSession and "Session footer shown." or "Session footer hidden.")
+    BL.RefreshUI()
   elseif cmd == "auto" or cmd == "autoshow" then
     db.autoShow = not db.autoShow
-    BGT.Print(db.autoShow and "Auto-show in Battlegrounds: on." or "Auto-show in Battlegrounds: off.")
+    BL.Print(db.autoShow and "Auto-show in Battlegrounds: on." or "Auto-show in Battlegrounds: off.")
   elseif cmd == "show" then
-    if BGT.ShowWindow then BGT.ShowWindow() end
+    if BL.ShowWindow then BL.ShowWindow() end
   elseif cmd == "hide" then
-    if BGT.HideWindow then BGT.HideWindow() end
+    if BL.HideWindow then BL.HideWindow() end
   elseif cmd == "help" then
-    BGT.Print("Commands:")
-    BGT.Print("/bgt - toggle window")
-    BGT.Print("/bgt test - preview with sample data")
-    BGT.Print("/bgt lock - lock/unlock dragging")
-    BGT.Print("/bgt reset - reset current BG stats (or session totals outside a BG)")
-    BGT.Print("/bgt reset session | history - reset session totals or clear history")
-    BGT.Print("/bgt history - list recent Battlegrounds")
-    BGT.Print("/bgt session - show/hide session footer")
-    BGT.Print("/bgt honor | rp - switch that hourly rate between BG and Session (or click it)")
-    BGT.Print("/bgt auto - toggle auto-show in Battlegrounds")
-    BGT.Print("/bgt show | hide - show or hide the window")
+    BL.Print("Commands:")
+    BL.Print("/bl - toggle window")
+    BL.Print("/bl test - preview with sample data")
+    BL.Print("/bl lock - lock/unlock dragging")
+    BL.Print("/bl reset - reset current BG stats (or session totals outside a BG)")
+    BL.Print("/bl reset session | history - reset session totals or clear history")
+    BL.Print("/bl history - list recent Battlegrounds")
+    BL.Print("/bl session - show/hide session footer")
+    BL.Print("/bl honor | rp - switch that hourly rate between BG and Session (or click it)")
+    BL.Print("/bl auto - toggle auto-show in Battlegrounds")
+    BL.Print("/bl show | hide - show or hide the window")
   else
-    BGT.Print("Unknown command. Type /bgt help.")
+    BL.Print("Unknown command. Type /bl help.")
   end
 end
 
-SLASH_BGTRACKER1 = "/bgt"
-SLASH_BGTRACKER2 = "/bgtracker"
+SLASH_BATTLELEDGER1 = "/battleledger"
+SLASH_BATTLELEDGER2 = "/bl"
+SLASH_BATTLELEDGER3 = "/bgt"
 SlashCmdList = SlashCmdList or {}
-SlashCmdList["BGTRACKER"] = function(msg) BGT.Slash(msg) end
+SlashCmdList["BATTLELEDGER"] = function(msg) BL.Slash(msg) end
 
 -- default no-op UI hooks (UI.lua overrides)
-BGT.RefreshUI = BGT.RefreshUI or function() end
+BL.RefreshUI = BL.RefreshUI or function() end
 
-local f = CreateFrame("Frame", "BGTrackerEventFrame")
+local f = CreateFrame("Frame", "BattleLedgerEventFrame")
 for event in pairs(handlers) do
   pcall(f.RegisterEvent, f, event)
 end
-f:SetScript("OnEvent", function(_, event, ...) BGT.OnEvent(event, ...) end)
-BGT.eventFrame = f
+f:SetScript("OnEvent", function(_, event, ...) BL.OnEvent(event, ...) end)
+BL.eventFrame = f
