@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: BGTracker
+## Notes: Compact Battleground tracker (time, honor, reputation, kills) in the style of the Dungeon Journal tracker.
+## Author: Aleksander
+## Version: 1.0.0
+## SavedVariables: BGTrackerDB
+
+Core.lua
+UI.lua
+HonorPanel.lua

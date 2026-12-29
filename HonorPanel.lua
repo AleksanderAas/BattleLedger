@@ -1,0 +1,341 @@
+-- BGTracker HonorPanel.lua
+-- Session overview docked beside WoW: Forever's PvP tab (CharacterFrame > PVPRankFrame).
+
+local BGT = BGTracker
+if not BGT then return end
+
+local WIDTH = 236
+local MUTED = { 0.68, 0.62, 0.52 }
+local GOLD = { 1.00, 0.78, 0.20 }
+local panel, target, character
+local refreshing = false
+
+local function N(v)
+  v = tonumber(v)
+  return v or 0
+end
+
+local function Visible(f)
+  if not f then return false end
+  while f do
+    if f.IsShown and not f:IsShown() then return false end
+    if f == _G.UIParent then break end
+    if not f.GetParent then break end
+    f = f:GetParent()
+  end
+  return true
+end
+
+local function Backdrop(f, alpha)
+  if f.SetBackdrop then
+    f:SetBackdrop({
+      bgFile = "Interface\\Buttons\\WHITE8X8",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      edgeSize = 12,
+      insets = { left = 4, right = 4, top = 4, bottom = 4 },
+    })
+    f:SetBackdropColor(0.07, 0.065, 0.06, alpha or 0.94)
+    f:SetBackdropBorderColor(0.48, 0.40, 0.27, 1)
+  else
+    local bg = f:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints(f)
+    bg:SetColorTexture(0.07, 0.065, 0.06, alpha or 0.94)
+  end
+end
+
+local function NewFrame(kind, name, parent)
+  local ok, f = pcall(CreateFrame, kind, name, parent, "BackdropTemplate")
+  if ok and f then return f end
+  return CreateFrame(kind, name, parent)
+end
+
+local function Text(parent, font, align)
+  local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontHighlightSmall")
+  fs:SetJustifyH(align or "LEFT")
+  if fs.SetWordWrap then fs:SetWordWrap(false) end
+  return fs
+end
+
+local function Place(fs, x, y, width)
+  fs:ClearAllPoints()
+  fs:SetPoint("TOPLEFT", panel, "TOPLEFT", x, -y)
+  if width then fs:SetWidth(width) end
+end
+
+local function Row(label)
+  local row = {}
+  row.label = Text(panel, "GameFontHighlightSmall", "LEFT")
+  row.label:SetText(label)
+  row.label:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
+  row.value = Text(panel, "GameFontHighlightSmall", "RIGHT")
+  row.value:SetTextColor(1, 1, 1)
+  return row
+end
+
+local function ShowRow(row, shown, y)
+  if shown then row.label:Show(); row.value:Show()
+  else row.label:Hide(); row.value:Hide() end
+  if shown and y then
+    Place(row.label, 12, y, 126)
+    Place(row.value, 138, y, WIDTH - 150)
+  end
+end
+
+local function Button(text, tip, onClick)
+  local b = NewFrame("Button", nil, panel)
+  Backdrop(b, 0.9)
+  b.label = Text(b, "GameFontNormal", "CENTER")
+  b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+  b.label:SetText(text)
+  b.label:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+  b:SetScript("OnClick", onClick)
+  b:SetScript("OnEnter", function(self)
+    if self.SetBackdropBorderColor then self:SetBackdropBorderColor(1, 0.78, 0.20, 1) end
+    if GameTooltip then
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:SetText(text, 1, 0.82, 0)
+      GameTooltip:AddLine(tip, 1, 1, 1, true)
+      GameTooltip:Show()
+    end
+  end)
+  b:SetScript("OnLeave", function(self)
+    if self.SetBackdropBorderColor then self:SetBackdropBorderColor(0.48, 0.40, 0.27, 1) end
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  return b
+end
+
+local function Rate(v)
+  if not v then return "-" end
+  return BGT.Thousands(v)
+end
+
+local function Anchor()
+  if not panel or not target then return end
+  panel:ClearAllPoints()
+  local ch = _G.CharacterFrame or character
+  local tabs = (ch and ch.ModeTabs) or _G.CharacterFrameModeTabs
+  if tabs and tabs:IsShown() then
+    -- The character window's side tabs extend 64 px beyond its right edge.
+    panel:SetPoint("TOPLEFT", tabs, "TOPRIGHT", 4, 30)
+  elseif ch then
+    panel:SetPoint("TOPLEFT", ch, "TOPRIGHT", 4, 0)
+  else
+    panel:SetPoint("TOPLEFT", target, "TOPRIGHT", 4, 0)
+  end
+end
+
+function BGT.RefreshHonorPanel()
+  local t = panel
+  if not t or refreshing or not t:IsShown() then return end
+  local db = BGT.db or BGT.InitDB()
+  refreshing = true
+  local s = db.session or {}
+  local honor, rp = BGT.SessionTotals()
+  local rep = BGT.SessionReputation()
+  local bgs = N(s.bgs)
+
+  t.rows.bgs.value:SetText(tostring(bgs))
+  t.rows.record.value:SetText(string.format("|cff40ff59%d W|r - |cffff5950%d L|r", N(s.wins), N(s.losses)))
+  t.rows.time.value:SetText(BGT.FormatDuration(BGT.SessionElapsed()))
+  t.rows.honor.value:SetText(BGT.Thousands(honor))
+  t.rows.hph.value:SetText(Rate(BGT.SessionHonorPerHour()))
+  t.rows.rp.value:SetText(BGT.Thousands(rp))
+  t.rows.rph.value:SetText(Rate(BGT.SessionRPPerHour()))
+  local repText = (rep > 0 and "+" or "") .. BGT.Thousands(rep)
+  local rpRate = nil
+  if BGT.SessionElapsed() >= 30 then rpRate = rep * 3600 / BGT.SessionElapsed() end
+  t.rows.rep.value:SetText(repText)
+  t.rows.reph.value:SetText(Rate(rpRate))
+
+  local y = 34
+  for _, key in ipairs({ "bgs", "record", "time", "honor", "hph", "rp", "rph" }) do
+    ShowRow(t.rows[key], true, y)
+    y = y + 16
+  end
+  local hasRep = rep ~= 0
+  ShowRow(t.rows.rep, hasRep, y)
+  if hasRep then y = y + 16 end
+  ShowRow(t.rows.reph, hasRep, y)
+  if hasRep then y = y + 16 end
+
+  y = y + 4
+  t.line:ClearAllPoints()
+  t.line:SetPoint("TOPLEFT", t, "TOPLEFT", 10, -y)
+  t.line:SetPoint("TOPRIGHT", t, "TOPRIGHT", -10, -y)
+  y = y + 9
+  Place(t.recentTitle, 12, y, WIDTH - 24)
+  y = y + 17
+
+  local history = db.history or {}
+  for i = 1, 5 do
+    local row = t.recent[i]
+    local e = history[i]
+    if type(e) == "table" then
+      row.label:SetText(tostring(e.name or "Battleground"))
+      local result
+      if e.result == "W" then result = "|cff40ff59Win|r"
+      elseif e.result == "L" then result = "|cffff5950Loss|r"
+      else result = "|cffad9e85Left|r" end
+      row.value:SetText(result .. "  " .. BGT.Thousands(e.honor))
+      Place(row.label, 12, y, 128)
+      Place(row.value, 140, y, WIDTH - 152)
+      row.label:Show()
+      row.value:Show()
+      y = y + 16
+    else
+      row.label:Hide()
+      row.value:Hide()
+    end
+  end
+  if #history == 0 then
+    Place(t.empty, 12, y, WIDTH - 24)
+    t.empty:Show()
+    y = y + 16
+  else
+    t.empty:Hide()
+  end
+
+  y = y + 8
+  Place(t.reset, 10, y)
+  t.reset:SetSize(104, 24)
+  Place(t.showBox, 120, y)
+  t.showBox:SetSize(106, 24)
+  t:SetHeight(y + 34)
+  refreshing = false
+end
+
+local function Sync()
+  if not panel or not target then return end
+  if Visible(target) then
+    Anchor()
+    panel:Show()
+    BGT.RefreshHonorPanel()
+  else
+    panel:Hide()
+  end
+end
+
+local function Build(owner)
+  local t = NewFrame("Frame", "BGTrackerHonorPanel", owner)
+  panel = t
+  BGT.honorPanel = t
+  t:SetSize(WIDTH, 300)
+  Backdrop(t, 0.94)
+  t:EnableMouse(true)
+  t:SetClampedToScreen(true)
+  if owner.GetFrameLevel then t:SetFrameLevel(owner:GetFrameLevel() + 5) end
+
+  local icon = t:CreateTexture(nil, "ARTWORK")
+  icon:SetTexture("Interface\\Icons\\INV_BannerPVP_02")
+  icon:SetSize(18, 18)
+  icon:SetPoint("TOPLEFT", t, "TOPLEFT", 10, -8)
+  t.title = Text(t, "GameFontNormal", "LEFT")
+  Place(t.title, 33, 11, WIDTH - 45)
+  t.title:SetText("BGTracker Session")
+  t.title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+
+  t.rows = {
+    bgs = Row("Battlegrounds"),
+    record = Row("Wins - Losses"),
+    time = Row("Session time"),
+    honor = Row("Honor"),
+    hph = Row("Honor/hr"),
+    rp = Row("Rank Points"),
+    rph = Row("RP/hr"),
+    rep = Row("Reputation"),
+    reph = Row("Rep/hr"),
+  }
+
+  -- Rates and recent history: hover for an explanation of the displayed values.
+  t:SetScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText("BGTracker Session", 1, 0.82, 0)
+    GameTooltip:AddLine("Session rates include time in Battlegrounds and in queue.", 1, 1, 1, true)
+    GameTooltip:AddLine("Recent Battlegrounds show the result and the Honor earned.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  t:SetScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+
+  t.line = t:CreateTexture(nil, "ARTWORK")
+  t.line:SetColorTexture(0.48, 0.40, 0.27, 0.8)
+  t.line:SetHeight(1)
+  t.recentTitle = Text(t, "GameFontNormal", "LEFT")
+  t.recentTitle:SetText("Recent Battlegrounds")
+  t.recentTitle:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+  t.recent = {}
+  for i = 1, 5 do t.recent[i] = Row("") end
+  t.empty = Text(t, "GameFontHighlightSmall", "LEFT")
+  t.empty:SetText("No Battlegrounds recorded yet.")
+  t.empty:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
+
+  t.reset = Button("Reset Session", "Reset session totals. Battleground history is kept.", function()
+    BGT.Slash("reset session")
+    BGT.RefreshHonorPanel()
+  end)
+  t.showBox = Button("Show BG Box", "Show the Battleground tracker window.", function()
+    if BGT.ShowWindow then BGT.ShowWindow() end
+  end)
+
+  t:Hide()
+  return t
+end
+
+function BGT.AttachHonorPanel()
+  local owner = _G.PVPRankFrame
+  if not owner then return false end
+  if panel and target == owner then
+    Sync()
+    return true
+  end
+  if panel then return true end
+  target = owner
+  character = _G.CharacterFrame
+  Build(owner)
+  local function Hook(f, script)
+    if not f then return end
+    if f.HookScript then f:HookScript(script, Sync) end
+  end
+  Hook(owner, "OnShow")
+  Hook(owner, "OnHide")
+  if character and character ~= owner then
+    Hook(character, "OnShow")
+    Hook(character, "OnHide")
+  end
+  Sync()
+  return true
+end
+
+local previousRefresh = BGT.RefreshUI
+BGT.RefreshUI = function(...)
+  if previousRefresh then previousRefresh(...) end
+  if not panel and BGT.db then
+    BGT.AttachHonorPanel()
+  elseif panel then
+    Sync()
+  end
+end
+
+local watcher = CreateFrame("Frame", "BGTrackerHonorPanelWatcher")
+for _, event in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD" }) do
+  pcall(watcher.RegisterEvent, watcher, event)
+end
+watcher:SetScript("OnEvent", function(_, event, name)
+  if event == "ADDON_LOADED" and not BGT.db and name ~= "BGTracker" then return end
+  if not BGT.db then return end
+  if not panel then BGT.AttachHonorPanel() else Sync() end
+end)
+
+-- Retry until a load-on-demand character interface becomes available.
+local elapsedTotal = 0
+watcher:SetScript("OnUpdate", function(_, elapsed)
+  elapsedTotal = elapsedTotal + (elapsed or 0)
+  if elapsedTotal < 0.5 then return end
+  elapsedTotal = 0
+  if BGT.db and not panel and _G.PVPRankFrame then
+    BGT.AttachHonorPanel()
+  end
+end)
