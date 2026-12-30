@@ -1947,7 +1947,8 @@ end
 SLASH_BATTLELEDGER1 = "/battleledger"
 SLASH_BATTLELEDGER2 = "/bl"
 SLASH_BATTLELEDGER3 = "/bgt"
-SlashCmdList = SlashCmdList or {}
+-- Register only this addon's command. Reassigning the SlashCmdList global itself
+-- would taint Blizzard's shared parser for both chat messages and macros.
 SlashCmdList["BATTLELEDGER"] = function(msg) BL.Slash(msg) end
 
 -- default no-op UI hooks (UI.lua overrides)
