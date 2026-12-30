@@ -4,7 +4,13 @@
 local BL = BattleLedger
 if not BL then return end
 
-local WIDTH = 236
+local WIDTH = 320
+local RECENT_COLUMNS = {
+  name = { x = 12, width = 124, field = "label", align = "LEFT", title = "Battleground" },
+  result = { x = 140, width = 38, field = "result", align = "LEFT", title = "Result" },
+  honor = { x = 182, width = 60, field = "value", align = "RIGHT", title = "Honor" },
+  rp = { x = 248, width = 60, field = "rp", align = "RIGHT", title = "RP" },
+}
 local MUTED = { 0.68, 0.62, 0.52 }
 local GOLD = { 1.00, 0.78, 0.20 }
 local panel, target, character
@@ -105,6 +111,11 @@ local function Button(text, tip, onClick)
   return b
 end
 
+local function RecordedPoints(v)
+  if type(v) ~= "number" or v ~= v or v == math.huge or v < 0 then return "-" end
+  return BL.Thousands(v)
+end
+
 local function Rate(v)
   if not v then return "-" end
   return BL.Thousands(v)
@@ -168,6 +179,17 @@ function BL.RefreshHonorPanel()
   y = y + 17
 
   local history = db.history or {}
+  local hasHistory = #history > 0
+  for key, col in pairs(RECENT_COLUMNS) do
+    local header = t.recentHeaders[key]
+    if hasHistory then
+      Place(header, col.x, y, col.width)
+      header:Show()
+    else
+      header:Hide()
+    end
+  end
+  if hasHistory then y = y + 16 end
   for i = 1, 5 do
     local row = t.recent[i]
     local e = history[i]
@@ -177,15 +199,20 @@ function BL.RefreshHonorPanel()
       if e.result == "W" then result = "|cff40ff59Win|r"
       elseif e.result == "L" then result = "|cffff5950Loss|r"
       else result = "|cffad9e85Left|r" end
-      row.value:SetText(result .. "  " .. BL.Thousands(e.honor))
-      Place(row.label, 12, y, 128)
-      Place(row.value, 140, y, WIDTH - 152)
-      row.label:Show()
-      row.value:Show()
+      row.result:SetText(result)
+      row.value:SetText(RecordedPoints(e.honor))
+      row.rp:SetText(RecordedPoints(e.rp))
+      for key, col in pairs(RECENT_COLUMNS) do
+        local field = row[col.field]
+        Place(field, col.x, y, col.width)
+        field:Show()
+      end
       y = y + 16
     else
       row.label:Hide()
+      row.result:Hide()
       row.value:Hide()
+      row.rp:Hide()
     end
   end
   if #history == 0 then
@@ -198,9 +225,9 @@ function BL.RefreshHonorPanel()
 
   y = y + 8
   Place(t.reset, 10, y)
-  t.reset:SetSize(104, 24)
-  Place(t.showBox, 120, y)
-  t.showBox:SetSize(106, 24)
+  t.reset:SetSize(147, 24)
+  Place(t.showBox, 163, y)
+  t.showBox:SetSize(147, 24)
   t:SetHeight(y + 34)
   refreshing = false
 end
@@ -254,7 +281,8 @@ local function Build(owner)
     GameTooltip:SetText("BattleLedger Session", 1, 0.82, 0)
     GameTooltip:AddLine("Session rates include time in Battlegrounds and in queue.", 1, 1, 1, true)
     GameTooltip:AddLine("New session after login or 30 minutes without Battleground or queue activity.", 1, 1, 1, true)
-    GameTooltip:AddLine("Recent Battlegrounds show the result and the Honor earned.", 1, 1, 1, true)
+    GameTooltip:AddLine("Recent Battlegrounds show the result, Honor and Rank Points recorded for each match.", 1, 1, 1, true)
+    GameTooltip:AddLine("RP is the actual change in PvP rank progression during that match. A dash means no value was recorded.", 1, 1, 1, true)
     GameTooltip:Show()
   end)
   t:SetScript("OnLeave", function()
@@ -267,8 +295,24 @@ local function Build(owner)
   t.recentTitle = Text(t, "GameFontNormal", "LEFT")
   t.recentTitle:SetText("Recent Battlegrounds")
   t.recentTitle:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+  t.recentHeaders = {}
+  for key, col in pairs(RECENT_COLUMNS) do
+    local header = Text(t, "GameFontHighlightSmall", col.align)
+    header:SetText(col.title)
+    header:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
+    header:Hide()
+    t.recentHeaders[key] = header
+  end
   t.recent = {}
-  for i = 1, 5 do t.recent[i] = Row("") end
+  for i = 1, 5 do
+    local row = Row("")
+    row.result = Text(t, "GameFontHighlightSmall", "LEFT")
+    row.rp = Text(t, "GameFontHighlightSmall", "RIGHT")
+    row.rp:SetTextColor(1, 1, 1)
+    row.result:Hide()
+    row.rp:Hide()
+    t.recent[i] = row
+  end
   t.empty = Text(t, "GameFontHighlightSmall", "LEFT")
   t.empty:SetText("No Battlegrounds recorded yet.")
   t.empty:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
