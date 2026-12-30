@@ -14,6 +14,8 @@ local RECENT_COLUMNS = {
 local MUTED = { 0.68, 0.62, 0.52 }
 local GOLD = { 1.00, 0.78, 0.20 }
 local panel, target, character
+local watcher
+local SUMMARY_ROWS = { "bgs", "record", "time", "honor", "hph", "rp", "rph" }
 local refreshing = false
 
 local function N(v)
@@ -121,19 +123,24 @@ local function Rate(v)
   return BL.Thousands(v)
 end
 
+local anchorPanel, anchorTarget, anchorPoint
 local function Anchor()
   if not panel or not target then return end
-  panel:ClearAllPoints()
   local ch = _G.CharacterFrame or character
   local tabs = (ch and ch.ModeTabs) or _G.CharacterFrameModeTabs
+  local relative, point, x, y
   if tabs and tabs:IsShown() then
     -- The character window's side tabs extend 64 px beyond its right edge.
-    panel:SetPoint("TOPLEFT", tabs, "TOPRIGHT", 4, 30)
+    relative, point, x, y = tabs, "TOPRIGHT", 4, 30
   elseif ch then
-    panel:SetPoint("TOPLEFT", ch, "TOPRIGHT", 4, 0)
+    relative, point, x, y = ch, "TOPRIGHT", 4, 0
   else
-    panel:SetPoint("TOPLEFT", target, "TOPRIGHT", 4, 0)
+    relative, point, x, y = target, "TOPRIGHT", 4, 0
   end
+  if anchorPanel == panel and anchorTarget == relative and anchorPoint == point then return end
+  panel:ClearAllPoints()
+  panel:SetPoint("TOPLEFT", relative, point, x, y)
+  anchorPanel, anchorTarget, anchorPoint = panel, relative, point
 end
 
 function BL.RefreshHonorPanel()
@@ -160,7 +167,7 @@ function BL.RefreshHonorPanel()
   t.rows.reph.value:SetText(Rate(rpRate))
 
   local y = 34
-  for _, key in ipairs({ "bgs", "record", "time", "honor", "hph", "rp", "rph" }) do
+  for _, key in ipairs(SUMMARY_ROWS) do
     ShowRow(t.rows[key], true, y)
     y = y + 16
   end
@@ -229,6 +236,7 @@ function BL.RefreshHonorPanel()
   Place(t.showBox, 163, y)
   t.showBox:SetSize(147, 24)
   t:SetHeight(y + 34)
+  BL.FlushUIWidgets()
   refreshing = false
 end
 
@@ -325,6 +333,22 @@ local function Build(owner)
     if BL.ShowWindow then BL.ShowWindow() end
   end)
 
+  local cache = BL.CacheUIWidgets(t)
+  for _, row in pairs(t.rows) do cache(row.label); cache(row.value) end
+  for _, row in ipairs(t.recent) do
+    cache(row.label); cache(row.result); cache(row.value); cache(row.rp)
+  end
+  for _, header in pairs(t.recentHeaders) do cache(header) end
+  cache(t.recentTitle); cache(t.empty); cache(t.line)
+  cache(t.reset); cache(t.showBox)
+  local setHeight = t.SetHeight
+  local lastHeight
+  t.SetHeight = function(self, height)
+    if lastHeight == height then return end
+    lastHeight = height
+    return setHeight(self, height)
+  end
+  BL.FlushUIWidgets()
   t:Hide()
   return t
 end
@@ -354,6 +378,22 @@ function BL.AttachHonorPanel()
   return true
 end
 
+local watcherTimer
+local function StopWatcher()
+  if watcher then watcher:SetScript("OnUpdate", nil) end
+  if watcherTimer then
+    watcherTimer:Cancel()
+    watcherTimer = nil
+  end
+end
+
+local attachHonorPanel = BL.AttachHonorPanel
+BL.AttachHonorPanel = function(...)
+  local result = attachHonorPanel(...)
+  if panel then StopWatcher() end
+  return result
+end
+
 local previousRefresh = BL.RefreshUI
 BL.RefreshUI = function(...)
   if previousRefresh then previousRefresh(...) end
@@ -364,7 +404,7 @@ BL.RefreshUI = function(...)
   end
 end
 
-local watcher = CreateFrame("Frame", "BattleLedgerHonorPanelWatcher")
+watcher = CreateFrame("Frame", "BattleLedgerHonorPanelWatcher")
 for _, event in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD" }) do
   pcall(watcher.RegisterEvent, watcher, event)
 end
@@ -376,11 +416,28 @@ end)
 
 -- Retry until a load-on-demand character interface becomes available.
 local elapsedTotal = 0
-watcher:SetScript("OnUpdate", function(_, elapsed)
+local function FallbackWatch(self, elapsed)
   elapsedTotal = elapsedTotal + (elapsed or 0)
   if elapsedTotal < 0.5 then return end
   elapsedTotal = 0
   if BL.db and not panel and _G.PVPRankFrame then
     BL.AttachHonorPanel()
   end
-end)
+  if panel then StopWatcher() end
+end
+if not panel then
+  if type(C_Timer) == "table" and type(C_Timer.NewTicker) == "function" then
+    local function CheckPanel(timer)
+      if BL.db and not panel and _G.PVPRankFrame then
+        BL.AttachHonorPanel()
+      end
+      if panel then
+        timer:Cancel()
+        StopWatcher()
+      end
+    end
+    local ok, timer = pcall(C_Timer.NewTicker, 0.5, CheckPanel)
+    if ok and timer then watcherTimer = timer end
+  end
+  if not watcherTimer then watcher:SetScript("OnUpdate", FallbackWatch) end
+end

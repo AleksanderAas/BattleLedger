@@ -214,19 +214,57 @@ local function Build()
   t.kbLabel, t.kb = Column("KB", 82, -78)
   t.deathsLabel, t.deaths = Column("Deaths", 152, -78)
 
+  local combatBtn = CreateFrame("Button", nil, t)
+  combatBtn:SetPoint("TOPLEFT", t, "TOPLEFT", 6, -73)
+  combatBtn:SetSize(WIDTH - 12, 57)
+  combatBtn:SetFrameLevel(handle:GetFrameLevel() + 6)
+  combatBtn:EnableMouse(true)
+  if combatBtn.RegisterForClicks then combatBtn:RegisterForClicks("LeftButtonUp") end
+  combatBtn:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+
+  -- Create the scope label on the button so it remains visible above it.
+  t.combatScope = Label(combatBtn, "GameFontNormalSmall")
+  t.combatScope:SetPoint("TOPLEFT", t, "TOPLEFT", 10, -116)
+  t.combatScope:SetWidth(WIDTH - 20)
+  t.combatScope:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+  t.combatScope:SetText("Session")
+
+  combatBtn:SetScript("OnEnter", function(self)
+    local scope = t.combatScope:GetText()
+    Tip(self, "HK / KB / Deaths",
+      "Showing: " .. tostring(scope),
+      "Click to switch between Session and This match.",
+      "Session: all Battlegrounds in this session, including the current one. Resets with the session.",
+      "This match: the live Battleground. Between Battlegrounds, shows the last finished match.",
+      "HK uses the Battleground tracker. KB and Deaths come from the scoreboard; Deaths uses the local count if the scoreboard has none.")
+  end)
+  combatBtn:SetScript("OnLeave", HideTip)
+  combatBtn:SetScript("OnHide", function(self)
+    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+  end)
+  combatBtn:SetScript("OnClick", function(self, clicked)
+    if clicked and clicked ~= "LeftButton" then return end
+    BL.ToggleCombatStats()
+    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+      self:GetScript("OnEnter")(self)
+    end
+  end)
+  Draggable(combatBtn)
+  t.combatBtn = combatBtn
+
   -- Rank Points, in the same compact style as the Reputation summary
   t.rpLabel = Label(t, "GameFontNormalSmall")
   t.rpLabel:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
   t.rpLabel:SetWidth(100)
   t.rpLabel:SetWordWrap(false)
-  t.rpLabel:SetPoint("TOPLEFT", t, "TOPLEFT", 10, -118)
+  t.rpLabel:SetPoint("TOPLEFT", t, "TOPLEFT", 10, -132)
   t.rpLabel:SetText("Rank Points")
   t.rpRate = Label(t, "GameFontNormalSmall")
   t.rpRate:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
   t.rpRate:SetWidth(112)
   t.rpRate:SetJustifyH("RIGHT")
   t.rpRate:SetWordWrap(false)
-  t.rpRate:SetPoint("TOPRIGHT", t, "TOPRIGHT", -10, -118)
+  t.rpRate:SetPoint("TOPRIGHT", t, "TOPRIGHT", -10, -132)
 
   local function RateButton(kind, x, y, w, h)
     local b = CreateFrame("Button", nil, t)
@@ -296,7 +334,7 @@ local function Build()
     return b
   end
   t.honorRateBtn = RateButton("honor", 136, -28, 92, 40)
-  t.rpRateBtn = RateButton("rp", 6, -116, 224, 17)
+  t.rpRateBtn = RateButton("rp", 6, -130, 224, 17)
 
   -- One reputation line: the faction whose reputation changed most recently.
   t.repLabel = Label(t, "GameFontNormalSmall")
@@ -362,27 +400,26 @@ local function Build()
   t.body = {
     t.timeLabel, t.time, t.honorLabel, t.honor, t.hphLabel, t.hph, t.line,
     t.hkLabel, t.hk, t.kbLabel, t.kb, t.deathsLabel, t.deaths,
+    t.combatBtn, t.combatScope,
     t.honorRateBtn, t.rpLabel, t.rpRate, t.rpRateBtn,
   }
 
-  -- 1 second ticker
-  local acc = 0
-  t:SetScript("OnUpdate", function(_, elapsed)
-    acc = acc + (elapsed or 0)
-    if acc < 1 then return end
-    acc = 0
-    BL.Tick()
-  end)
-  -- keep ticking even while hidden so runs still close correctly
-  local ticker = CreateFrame("Frame", "BattleLedgerTicker")
-  local acc2 = 0
-  ticker:SetScript("OnUpdate", function(_, elapsed)
-    if t:IsShown() then return end
-    acc2 = acc2 + (elapsed or 0)
-    if acc2 < 1 then return end
-    acc2 = 0
-    BL.Tick()
-  end)
+  -- Keep ticking once per second even while the window is hidden.
+  BL.StartTicker()
+  local cache = BL.CacheUIWidgets(t)
+  for _, key in ipairs({ "title", "close", "collapse", "lock", "reset", "time", "honor", "hph",
+      "hk", "kb", "deaths", "hphLabel", "rpLabel", "rpRate", "repLabel", "rph", "repHover",
+      "repMeasure", "line2", "footer", "footerRP", "footerTime", "footerBtn" }) do
+    cache(t[key])
+  end
+  for _, o in ipairs(t.body) do cache(o) end
+  local setHeight = t.SetHeight
+  local lastHeight
+  t.SetHeight = function(self, height)
+    if lastHeight == height then return end
+    lastHeight = height
+    return setHeight(self, height)
+  end
 
   t:Hide()
   return t
@@ -508,12 +545,26 @@ end
 -- Refresh
 ----------------------------------------------------------------------
 
+local combatText, combatTextCount = {}, 0
+local function CombatText(n)
+  n = tonumber(n) or 0
+  local cached = combatText[n]
+  if cached then return cached end
+  if combatTextCount >= 512 then
+    combatText, combatTextCount = {}, 0
+  end
+  local value = tostring(n)
+  combatText[n] = value
+  combatTextCount = combatTextCount + 1
+  return value
+end
+
 local function SetShown(obj, shown)
   if not obj then return end
   if shown then obj:Show() else obj:Hide() end
 end
 
-function BL.RefreshUI()
+local function RenderUI()
   local t = frame
   if not t then return end
   local db = DB()
@@ -610,20 +661,55 @@ function BL.RefreshUI()
     if not run.active and run.ended then t.time:SetTextColor(GREEN[1], GREEN[2], GREEN[3]) else t.time:SetTextColor(1, 1, 1) end
     t.honor:SetText(BL.Thousands(BL.RunHonor(run)))
     t.hph:SetText(honorRate and BL.Thousands(honorRate) or "-")
-    t.hk:SetText(tostring(BL.RunHK(run)))
-    t.kb:SetText(run.kbBoard ~= nil and tostring(BL.RunKB(run)) or "-")
-    t.deaths:SetText(tostring(BL.RunDeaths(run)))
+
   else
     t.time:SetText("00:00")
     t.time:SetTextColor(1, 1, 1)
     t.honor:SetText("0")
     t.hph:SetText(honorRate and BL.Thousands(honorRate) or "-")
-    t.hk:SetText("0")
-    t.kb:SetText("-")
-    t.deaths:SetText("0")
   end
 
-  local y = 138
+  if db.combatStatsMode == "match" then
+    local m, status = nil, "This match"
+    if BL.state.test and BL.testRun then
+      m = BL.testRun
+    elseif st.inBG and st.run then
+      m = st.run
+    else
+      m = db.last
+      if type(m) ~= "table" then m = nil end
+      if m then status = "Last match" end
+    end
+    t.combatScope:SetText(status)
+    if m then
+      t.hk:SetText(CombatText(BL.RunHK(m)))
+      t.kb:SetText(m.kbBoard ~= nil and CombatText(BL.RunKB(m)) or "-")
+      t.deaths:SetText(CombatText(BL.RunDeaths(m)))
+    elseif not (BL.state.test and BL.testRun) and type(db.history[1]) == "table" then
+      local h = db.history[1]
+      t.combatScope:SetText("Last match")
+      t.hk:SetText(h.hk ~= nil and CombatText(h.hk) or "-")
+      t.kb:SetText((h.kb ~= nil and (h.kbBoardSeen or tonumber(h.kb) and tonumber(h.kb) > 0)) and CombatText(h.kb) or "-")
+      t.deaths:SetText(h.deaths ~= nil and CombatText(h.deaths) or "-")
+    else
+      t.hk:SetText("-")
+      t.kb:SetText("-")
+      t.deaths:SetText("-")
+    end
+  else
+    t.combatScope:SetText("Session")
+    local hk, kb, deaths, known
+    if BL.state.test and BL.testRun then
+      hk, kb, deaths, known = 38, 12, 8, true
+    else
+      hk, kb, deaths, known = BL.SessionCombat()
+    end
+    t.hk:SetText(CombatText(hk))
+    t.kb:SetText(known and CombatText(kb) or "-")
+    t.deaths:SetText(CombatText(deaths))
+  end
+
+  local y = 152
   if run then
     local rph = BL.RepPerHour(run)
     local rateText = "Rep/hr: |cffffffff" .. (rph and CompactRate(rph, 100000) or "-") .. "|r"
@@ -694,6 +780,12 @@ function BL.RefreshUI()
     y = y + 2
   end
   t:SetHeight(y + 4)
+end
+
+function BL.RefreshUI()
+  local ok, err = pcall(RenderUI)
+  BL.FlushUIWidgets()
+  if not ok then error(err, 0) end
 end
 
 ----------------------------------------------------------------------

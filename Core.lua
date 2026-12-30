@@ -4,6 +4,8 @@
 -- keeps the last 25 runs and session totals. UI lives in UI.lua.
 
 local ADDON = "BattleLedger"
+local type, tonumber, tostring, pcall = type, tonumber, tostring, pcall
+local pairs, ipairs, math, string = pairs, ipairs, math, string
 BattleLedger = BattleLedger or {}
 local BL = BattleLedger
 
@@ -59,12 +61,21 @@ function BL.Print(msg)
   end
 end
 
+local numberText, numberTextCount = {}, 0
 function BL.Thousands(n)
   n = math.floor(Num(n) + 0.5)
+  local cached = numberText[n]
+  if cached then return cached end
   local sign = n < 0 and "-" or ""
   local s = tostring(math.abs(n))
   local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-  return sign .. (out:gsub("^,", ""))
+  local result = sign .. (out:gsub("^,", ""))
+  if numberTextCount >= 512 then
+    numberText, numberTextCount = {}, 0
+  end
+  numberText[n] = result
+  numberTextCount = numberTextCount + 1
+  return result
 end
 
 function BL.FormatDuration(sec)
@@ -98,8 +109,19 @@ local function FormatToPattern(fmt)
 end
 BL.FormatToPattern = FormatToPattern
 
+local compiledFormats, compiledCount = {}, 0
 local function MatchFormat(fmt, msg)
-  local pat, caps = FormatToPattern(fmt)
+  local pat, caps
+  local compiled = type(fmt) == "string" and compiledFormats[fmt] or nil
+  if compiled then
+    pat, caps = compiled.pat, compiled.caps
+  else
+    pat, caps = FormatToPattern(fmt)
+    if not pat then return nil end
+    if compiledCount >= 32 then compiledFormats, compiledCount = {}, 0 end
+    compiledFormats[fmt] = { pat = pat, caps = caps }
+    compiledCount = compiledCount + 1
+  end
   if not pat then return nil end
   local res = { pcall(string.match, msg, pat) }
   if not res[1] or res[2] == nil then return nil end
@@ -131,6 +153,7 @@ local defaults = {
   hideWhenClosed = false,
   honorRateMode = "bg",
   rpRateMode = "bg",
+  combatStatsMode = "session",
 }
 
 local function AddFactionRep(map, source, multiplier)
@@ -236,12 +259,16 @@ local function InitDB()
     if db[k] == nil then db[k] = v end
   end
   if type(db.history) ~= "table" then db.history = {} end
+  -- Normal saves already keep 25 matches. Only unusually large loaded histories
+  -- are trimmed here; histories of up to 500 entries remain untouched on load.
+  while #db.history > 500 do table.remove(db.history) end
   if type(db.session) ~= "table" then db.session = { bgs = 0, wins = 0, losses = 0, honor = 0, rep = 0 } end
   for _, k in ipairs({ "bgs", "wins", "losses", "honor", "rep", "rp", "outsideRP" }) do
     db.session[k] = Num(db.session[k])
   end
   if db.honorRateMode ~= "session" then db.honorRateMode = "bg" end
   if db.rpRateMode ~= "session" then db.rpRateMode = "bg" end
+  if db.combatStatsMode ~= "match" then db.combatStatsMode = "session" end
   if type(db.rankTrack) ~= "table" then db.rankTrack = {} end
   if type(db.recordedRuns) ~= "table" then db.recordedRuns = {} end
   if type(db.recordedOrder) ~= "table" then db.recordedOrder = {} end
@@ -401,7 +428,8 @@ end
 
 function BL.RunDeaths(run)
   if not run then return 0 end
-  return math.max(Num(run.deathsBoard), Num(run.deathsLocal))
+  if run.deathsBoard ~= nil then return Num(run.deathsBoard) end
+  return Num(run.deathsLocal)
 end
 
 function BL.RunRepTotal(run)
@@ -499,14 +527,21 @@ function BL.PollRankPoints()
   if total == nil then return false end
   local key = CharacterKey()
   local prev = db.rankTrack[key]
-  db.rankTrack[key] = { total = total, level = level }
+  local previousTotal, previousWasTable
+  if type(prev) == "table" then
+    previousWasTable = true
+    previousTotal = prev.total
+    prev.total, prev.level = total, level
+  else
+    db.rankTrack[key] = { total = total, level = level }
+  end
   local run = st.run
   local attributable = run and not run.saved and not run.test and
     (st.inBG or st.leftAt ~= nil) and (not run.character or run.character == key)
 
   if attributable then run.rpTracked = true end
-  if type(prev) ~= "table" or type(prev.total) ~= "number" then return false end
-  local delta = total - prev.total
+  if not previousWasTable or type(previousTotal) ~= "number" then return false end
+  local delta = total - previousTotal
   -- A decrease (for example a season reset) only rebases the tracker.
   if delta <= 0 then return false end
 
@@ -596,6 +631,119 @@ function BL.ToggleRate(kind)
   BL.RefreshUI()
 end
 
+do
+-- Session totals for HK, KB and Deaths. Existing sessions are rebuilt once
+-- from the matches still available in history.
+local function N(v) return tonumber(v) or 0 end
+
+local function CombatContribution(run)
+  local hk = math.max(0, BL.RunHK(run) - N(run.sessionHKBase))
+  local kb = math.max(0, BL.RunKB(run) - N(run.sessionKBBase))
+  local deaths = math.max(0, BL.RunDeaths(run) - N(run.sessionDeathsBase))
+  return hk, kb, deaths
+end
+
+local function EnsureCombat(db)
+  local s = db.session
+  if type(s.combat) == "table" then return s.combat end
+  local c = { hk = 0, kb = 0, deaths = 0, kbKnown = false }
+  local history = {}
+  for _, h in ipairs(db.history or {}) do
+    if type(h) == "table" and h.id then history[h.id] = h end
+  end
+  for _, id in ipairs(db.recordedOrder or {}) do
+    local r = db.recordedRuns and db.recordedRuns[id]
+    if type(r) == "table" and N(r.sessionSeq) == N(s.seq) then
+      local h = history[id]
+      local last = db.last
+      local source, isRun = h, false
+      if type(last) == "table" and last.id == id then source, isRun = last, true end
+      if type(db.active) == "table" and db.active.id == id then source, isRun = db.active, true end
+      if source then
+        local hk, kb, deaths, known
+        if isRun then
+          hk, kb, deaths = CombatContribution(source)
+          known = source.kbBoard ~= nil
+        else
+          hk, kb, deaths = N(h.hk), N(h.kb), N(h.deaths)
+          known = h.kbBoardSeen == true or N(h.kb) > 0
+        end
+        r.hk, r.kb, r.deaths, r.kbKnown = hk, kb, deaths, known
+        c.hk, c.kb, c.deaths = c.hk + hk, c.kb + kb, c.deaths + deaths
+        c.kbKnown = c.kbKnown or known
+      end
+    end
+  end
+  s.combat = c
+  return c
+end
+BL.EnsureCombat = EnsureCombat
+
+function BL.SessionCombat()
+  local db = BL.db
+  if not db then return 0, 0, 0, false end
+  local c = EnsureCombat(db)
+  local hk, kb, deaths, known = N(c.hk), N(c.kb), N(c.deaths), c.kbKnown == true
+  local run = BL.state.run
+  if run and not run.saved and not run.test then
+    local rh, rk, rd = CombatContribution(run)
+    if run.recorded then
+      local previous = run.id and db.recordedRuns[run.id]
+      if type(previous) == "table" and N(previous.sessionSeq) == N(db.session.seq) then
+        hk = hk + rh - N(previous.hk)
+        kb = kb + rk - N(previous.kb)
+        deaths = deaths + rd - N(previous.deaths)
+        known = known or run.kbBoard ~= nil
+      end
+    elseif not run.sessionExcluded then
+      hk, kb, deaths = hk + rh, kb + rk, deaths + rd
+      known = known or run.kbBoard ~= nil
+    end
+  end
+  return math.max(0, hk), math.max(0, kb), math.max(0, deaths), known
+end
+
+function BL.ToggleCombatStats()
+  local db = BL.db or InitDB()
+  db.combatStatsMode = db.combatStatsMode == "match" and "session" or "match"
+  BL.RefreshUI()
+end
+
+-- These are called only when a match is saved or its final score changes.
+BL.RecordCombat = function(db, run, contribution, previous)
+  local c = EnsureCombat(db)
+  local hk, kb, deaths = CombatContribution(run)
+  contribution.hk, contribution.kb, contribution.deaths = hk, kb, deaths
+  contribution.kbKnown = run.kbBoard ~= nil
+  if N(contribution.sessionSeq) ~= N(db.session.seq) then return end
+  if previous then
+    if type(previous) ~= "table" or N(previous.sessionSeq) ~= N(db.session.seq) then return end
+    hk = hk - N(previous.hk)
+    kb = kb - N(previous.kb)
+    deaths = deaths - N(previous.deaths)
+  end
+  c.hk = math.max(0, N(c.hk) + hk)
+  c.kb = math.max(0, N(c.kb) + kb)
+  c.deaths = math.max(0, N(c.deaths) + deaths)
+  c.kbKnown = c.kbKnown or contribution.kbKnown
+end
+
+BL.UpdateLateCombat = function(db, run)
+  local c = EnsureCombat(db)
+  local previous = run.id and db.recordedRuns[run.id]
+  if type(previous) ~= "table" or N(previous.sessionSeq) ~= N(db.session.seq) then return end
+  local hk, kb, deaths = CombatContribution(run)
+  c.hk = math.max(0, N(c.hk) + hk - N(previous.hk))
+  c.kb = math.max(0, N(c.kb) + kb - N(previous.kb))
+  c.deaths = math.max(0, N(c.deaths) + deaths - N(previous.deaths))
+  previous.hk, previous.kb, previous.deaths = hk, kb, deaths
+  previous.kbKnown = run.kbBoard ~= nil
+  c.kbKnown = c.kbKnown or previous.kbKnown
+end
+
+BL.CombatContribution = CombatContribution
+end
+
 local function ResetSession()
   local db = BL.db or InitDB()
   BL.PollRankPoints()
@@ -605,6 +753,9 @@ local function ResetSession()
   local run = BL.state.run
   if run and not run.saved then
     -- Only gains after this reset belong to the new session.
+    run.sessionHKBase = BL.RunHK(run)
+    run.sessionKBBase = BL.RunKB(run)
+    run.sessionDeathsBase = BL.RunDeaths(run)
     run.sessionHonorBase = BL.RunHonor(run)
     run.sessionRPBase = BL.RunRP(run)
     run.sessionRepBase = BL.RunRepTotal(run)
@@ -633,6 +784,9 @@ function BL.InitSessionActivity(db)
 end
 
 local function BaseSessionRun(run)
+  run.sessionHKBase = BL.RunHK(run)
+  run.sessionKBBase = BL.RunKB(run)
+  run.sessionDeathsBase = BL.RunDeaths(run)
   run.sessionHonorBase = BL.RunHonor(run)
   run.sessionRPBase = BL.RunRP(run)
   run.sessionRepBase = BL.RunRepTotal(run)
@@ -729,6 +883,7 @@ end
 function BL.UpdateSessionActivity()
   local db = BL.db
   if not db then return end
+  if type(db.session.startedAt) ~= "number" then return end
   local st = BL.state
   BL.CheckSessionExpiry(false)
   if st.inBG and BL.IsInBattleground() then
@@ -771,6 +926,11 @@ function BL.ActiveRepFaction(run)
   return faction, Num(run.rep[faction])
 end
 
+local CompareReputation = function(a, b)
+    if a.amount ~= b.amount then return a.amount > b.amount end
+    return tostring(a.faction) < tostring(b.faction)
+  end
+
 function BL.SessionReputationBreakdown(sample)
   local db = BL.db
   local map, total = {}, 0
@@ -802,10 +962,7 @@ function BL.SessionReputationBreakdown(sample)
   for faction, amount in pairs(map) do
     if Num(amount) ~= 0 then list[#list + 1] = { faction = faction, amount = Num(amount) } end
   end
-  table.sort(list, function(a, b)
-    if a.amount ~= b.amount then return a.amount > b.amount end
-    return tostring(a.faction) < tostring(b.faction)
-  end)
+  table.sort(list, CompareReputation)
   return list, total, total - SumFactionRep(map)
 end
 
@@ -819,40 +976,206 @@ end
 -- Scoreboard
 ----------------------------------------------------------------------
 
-local function NameMatches(scoreName, player)
-  if type(scoreName) ~= "string" or type(player) ~= "string" then return false end
-  if scoreName == player then return true end
-  local short = scoreName:match("^([^%-]+)")
-  return short == player
+local function ScoreValue(v)
+  if type(issecretvalue) == "function" and issecretvalue(v) then return nil end
+  return v
 end
 
-function BL.ReadScoreboard()
-  local run = BL.state.run
-  if not run or run.saved then return false end
-  local n = tonumber(SafeCall(GetNumBattlefieldScores)) or 0
-  if n <= 0 or type(GetBattlefieldScore) ~= "function" then return false end
-  local player = PlayerName()
-  for i = 1, n do
-    local ok, name, kb, hk, deaths, honor = pcall(GetBattlefieldScore, i)
-    if ok and NameMatches(name, player) then
-      local sg = run.scoreGuard
-      if sg then
-        -- Still showing the previous battleground's scoreboard: ignore until it changes.
-        if Num(honor) == sg.honor and Num(hk) == sg.hk and Num(kb) == sg.kb and Num(deaths) == sg.deaths then
-          return false
-        end
-        run.scoreGuard = nil
+local function ScoreNumber(v)
+  v = ScoreValue(v)
+  if type(v) ~= "number" and type(v) ~= "string" then return nil end
+  local n = tonumber(v)
+  if not n or n ~= n or n < 0 or n == math.huge then return nil end
+  return n
+end
+
+local function NormalizeRealm(v)
+  v = ScoreValue(v)
+  if type(v) ~= "string" then return nil end
+  v = v:gsub("%s", "")
+  if v == "" then return nil end
+  return v:lower()
+end
+
+-- Forever characters have a first name and a surname, joined by a space on
+-- the scoreboard. Older clients append a realm after a hyphen.
+local function ScoreNamePriority(scoreName, player, second)
+  scoreName = ScoreValue(scoreName)
+  if type(scoreName) ~= "string" or type(player) ~= "string" or player == "" then return 0 end
+
+  local realm = NormalizeRealm(SafeCall(GetNormalizedRealmName))
+             or NormalizeRealm(SafeCall(GetRealmName))
+  local forever = (WOW_PROJECT_CAMELOT ~= nil and WOW_PROJECT_ID == WOW_PROJECT_CAMELOT)
+  if not forever and type(C_NameUtil) == "table"
+     and type(C_NameUtil.ReplaceSurnameSeparatorWithLinkSeparator) == "function" then
+    local buildRealm = NormalizeRealm(second)
+    forever = buildRealm ~= nil and buildRealm ~= realm
+  end
+
+  if type(second) == "string" and second ~= "" then
+    local full = player .. " " .. second
+    if scoreName == full then return 2 end
+    local firstBase, secondBase = full, player .. "-" .. second
+    for index = 1, 2 do
+      local base = index == 1 and firstBase or secondBase
+      if base == player .. "-" .. second and scoreName == base then return 2 end
+      if scoreName:sub(1, #base + 1) == base .. "-" then
+        local suffix = NormalizeRealm(scoreName:sub(#base + 2))
+        if suffix and (suffix == realm or (realm == nil and forever)) then return 2 end
       end
-      if tonumber(honor) then run.honorBoard = math.max(Num(run.honorBoard), tonumber(honor)) end
-      if tonumber(hk) then run.hkBoard = math.max(Num(run.hkBoard), tonumber(hk)) end
-      if tonumber(kb) then run.kbBoard = math.max(Num(run.kbBoard), tonumber(kb)) end
-      if tonumber(deaths) then run.deathsBoard = math.max(Num(run.deathsBoard), tonumber(deaths)) end
-      run.scoreSeen = { honor = Num(honor), hk = Num(hk), kb = Num(kb), deaths = Num(deaths) }
-      BL.RefreshUI()
-      return true
+    end
+    if scoreName == player then return 1 end
+  end
+
+  if scoreName == player then return 2 end
+  if not forever then
+    if scoreName:sub(1, #player + 1) == player .. "-" then return 1 end
+  elseif (type(second) ~= "string" or second == "") and realm then
+    if scoreName:sub(1, #player + 1) == player .. "-"
+       and NormalizeRealm(scoreName:sub(#player + 2)) == realm then return 2 end
+  end
+  return 0
+end
+
+local modernRows = { {}, {} }
+local function ModernScore(info, scratch)
+  info = ScoreValue(info)
+  if type(info) ~= "table" then return nil end
+  local row = scratch
+  row.name = ScoreValue(info.name)
+  row.guid = ScoreValue(info.guid)
+  row.kb = ScoreNumber(info.killingBlows)
+  row.hk = ScoreNumber(info.honorableKills)
+  row.deaths = ScoreNumber(info.deaths)
+  row.honor = ScoreNumber(info.honorGained)
+  if row.kb == nil and row.hk == nil and row.deaths == nil and row.honor == nil then return nil end
+  return row
+end
+
+local mergedScore = {}
+local SCORE_FIELDS = { "kb", "hk", "deaths", "honor" }
+function BL.ReadScoreboard()
+  local st = BL.state
+  local run = st.run
+  if not run or run.test then return false end
+
+  -- Accept a late final score only while still inside the same Battleground.
+  local late = false
+  if run.saved then
+    if st.inBG and BL.IsInBattleground() and BL.db and BL.db.last == run
+       and run.ended and SameBG(run) then
+      late = true
+    else
+      return false
     end
   end
-  return false
+
+  local n = ScoreNumber(SafeCall(GetNumBattlefieldScores)) or 0
+  local player, second = SafeCall(UnitName, "player")
+  player, second = ScoreValue(player), ScoreValue(second)
+  if type(player) ~= "string" then player = nil end
+  local guid = ScoreValue(SafeCall(UnitGUID, "player"))
+  if type(guid) ~= "string" or guid == "" then guid = nil end
+  if run.character and guid and run.character:match("^Player%-") and run.character ~= guid then
+    return false
+  end
+
+  local modern, legacy
+  local pvp = type(C_PvP) == "table" and C_PvP or nil
+  if pvp then
+    if guid then
+      local direct = ModernScore(SafeCall(pvp.GetScoreInfoByPlayerGuid, guid), modernRows[1])
+      -- The GUID field itself can be restricted during an active match;
+      -- a successful lookup by the player's GUID still identifies the row.
+      if direct and (direct.guid == nil or direct.guid == guid) then modern = direct end
+    end
+    if not modern and type(pvp.GetScoreInfo) == "function" then
+      local best = 0
+      for i = 1, n do
+        local scratch = modern == modernRows[1] and modernRows[2] or modernRows[1]
+        local row = ModernScore(SafeCall(pvp.GetScoreInfo, i), scratch)
+        if row then
+          local priority = 0
+          if guid and type(row.guid) == "string" and row.guid ~= "" then
+            if row.guid == guid then priority = 3 end
+          else
+            priority = ScoreNamePriority(row.name, player, second)
+          end
+          if priority > best then modern, best = row, priority end
+          if best == 3 then break end
+        end
+      end
+    end
+  end
+
+  if (not modern or modern.kb == nil or modern.deaths == nil or modern.hk == nil or modern.honor == nil)
+     and type(GetBattlefieldScore) == "function" then
+    local best = 0
+    for i = 1, n do
+      local ok, name, kb, hk, deaths, honor = pcall(GetBattlefieldScore, i)
+      if ok then
+        local priority = ScoreNamePriority(name, player, second)
+        if priority > best then
+          local row = {
+            name = ScoreValue(name), kb = ScoreNumber(kb), hk = ScoreNumber(hk),
+            deaths = ScoreNumber(deaths), honor = ScoreNumber(honor),
+          }
+          if row.kb ~= nil or row.hk ~= nil or row.deaths ~= nil or row.honor ~= nil then
+            legacy, best = row, priority
+          end
+        end
+      end
+      if best == 2 then break end
+    end
+  end
+
+  if not modern and not legacy then return false end
+  local score = mergedScore
+  for _, key in ipairs(SCORE_FIELDS) do
+    local value = modern and modern[key]
+    if value == nil and legacy then value = legacy[key] end
+    score[key] = value
+  end
+  local kb, hk, deaths, honor = score.kb, score.hk, score.deaths, score.honor
+
+  local sg = run.scoreGuard
+  if sg then
+    -- Still showing the previous battleground's scoreboard: ignore until it changes.
+    if Num(honor) == sg.honor and Num(hk) == sg.hk and Num(kb) == sg.kb and Num(deaths) == sg.deaths then
+      return false
+    end
+    run.scoreGuard = nil
+  end
+
+  -- The scoreboard is authoritative for killing blows and deaths, including pets,
+  -- damage over time and the priest's Spirit of Redemption.
+  local oldHonor, oldHK, oldKB, oldDeaths = run.honorBoard, run.hkBoard, run.kbBoard, run.deathsBoard
+  if honor ~= nil and not late then run.honorBoard = math.max(Num(run.honorBoard), honor) end
+  if hk ~= nil and not late then run.hkBoard = math.max(Num(run.hkBoard), hk) end
+  if kb ~= nil then run.kbBoard = kb end
+  if deaths ~= nil then run.deathsBoard = deaths end
+  local seen = run.scoreSeen
+  if type(seen) ~= "table" or seen == run.scoreGuard then seen = {}; run.scoreSeen = seen end
+  seen.honor, seen.hk, seen.kb, seen.deaths = Num(honor), Num(hk), Num(kb), Num(deaths)
+
+  local historyChanged = false
+  if late then
+    for _, h in ipairs(BL.db.history or {}) do
+      if type(h) == "table" and run.id and h.id == run.id then
+        if kb ~= nil and h.kb ~= kb then h.kb = kb; historyChanged = true end
+        if deaths ~= nil and h.deaths ~= deaths then h.deaths = deaths; historyChanged = true end
+        break
+      end
+    end
+  end
+  if late and (oldKB ~= run.kbBoard or oldDeaths ~= run.deathsBoard) then
+    BL.UpdateLateCombat(BL.db, run)
+  end
+  if historyChanged or oldHonor ~= run.honorBoard or oldHK ~= run.hkBoard
+     or oldKB ~= run.kbBoard or oldDeaths ~= run.deathsBoard then
+    BL.RefreshUI()
+  end
+  return true
 end
 
 function BL.RequestScore(force)
@@ -921,7 +1244,8 @@ function BL.StartRun(resumed)
     st.run = NewRun(BGName())
     if not st.sessionEntryChecked then st.newRunBeforeEntry = st.run end
     if prev and prev.scoreSeen then
-      st.run.scoreGuard = prev.scoreSeen
+      local seen = prev.scoreSeen
+      st.run.scoreGuard = { honor = seen.honor, hk = seen.hk, kb = seen.kb, deaths = seen.deaths }
     end
     local rt = InstanceRuntime()
     if rt and rt < 3 * 3600 then
@@ -1021,6 +1345,7 @@ function BL.FinishRun(reason)
   local db = BL.db
   if db then
     local id = EnsureRunID(run)
+    BL.EnsureCombat(db)
     local previous = db.recordedRuns[id]
     local contribution = {
       result = run.result,
@@ -1091,6 +1416,7 @@ function BL.FinishRun(reason)
         s.rp = Num(s.rp) + contribution.rp
       end
     end
+    BL.RecordCombat(db, run, contribution, previous)
     run.recorded = true
     db.last = run
     if db.active == run or (type(db.active) == "table" and db.active.id == id) then db.active = nil end
@@ -1317,6 +1643,11 @@ function BL.Tick()
         run.hkSess = math.max(Num(run.hkSess), hk - run.hkSessBase)
       end
     end
+    if run and not run.active and not run.test and BL.IsInBattleground() then
+      -- The final scoreboard may arrive after the winner is announced.
+      BL.RequestScore(false)
+      BL.ReadScoreboard()
+    end
   elseif st.leftAt then
     if Now() - st.leftAt >= LEAVE_GRACE then
       st.leftAt = nil
@@ -1326,6 +1657,7 @@ function BL.Tick()
     end
   end
   if not st.pendingLogin then PersistActive() end
+  if BL.SyncBattleEvents then BL.SyncBattleEvents() end
   BL.RefreshUI()
 end
 
@@ -1423,8 +1755,8 @@ handlers.UPDATE_BATTLEFIELD_STATUS = function()
 end
 
 handlers.UPDATE_BATTLEFIELD_SCORE = function()
-  BL.ReadScoreboard()
   BL.CheckWinner()
+  BL.ReadScoreboard()
 end
 
 handlers.PLAYER_LOGOUT = function()
@@ -1553,6 +1885,7 @@ function BL.Slash(input)
         BL.PollRankPoints()
         run.rp = 0
         run.sessionHonorBase, run.sessionRPBase, run.sessionRepBase = nil, nil, nil
+        run.sessionHKBase, run.sessionKBBase, run.sessionDeathsBase = nil, nil, nil
         run.baseElapsed, run.baseAt = 0, Now()
         BL.Print("Current Battleground stats reset.")
       else
@@ -1621,8 +1954,209 @@ SlashCmdList["BATTLELEDGER"] = function(msg) BL.Slash(msg) end
 BL.RefreshUI = BL.RefreshUI or function() end
 
 local f = CreateFrame("Frame", "BattleLedgerEventFrame")
-for event in pairs(handlers) do
-  pcall(f.RegisterEvent, f, event)
-end
+
 f:SetScript("OnEvent", function(_, event, ...) BL.OnEvent(event, ...) end)
 BL.eventFrame = f
+
+-- Avoid repeated writes to widgets whose displayed values have not changed.
+do
+  local unpackArgs = unpack or table.unpack
+  local pending, pendingCount = {}, 0
+
+  function BL.FlushUIWidgets()
+    for i = 1, pendingCount do
+      local c = pending[i]
+      pending[i] = nil
+      local changed = not c.anchorsKnown or c.count ~= c.nextCount
+      if not changed then
+        for p = 1, c.count do
+          local a, b = c.points[p], c.nextPoints[p]
+          if a.n ~= b.n then changed = true break end
+          for j = 1, a.n do
+            if a[j] ~= b[j] then changed = true break end
+          end
+          if changed then break end
+        end
+      end
+      if changed then
+        local o = c.obj
+        c.clear(o)
+        for p = 1, c.nextCount do
+          local point = c.nextPoints[p]
+          c.setPoint(o, unpackArgs(point, 1, point.n))
+        end
+      end
+      c.points, c.nextPoints = c.nextPoints, c.points
+      c.count = c.nextCount
+      c.anchorsKnown = true
+      c.pending = false
+    end
+    pendingCount = 0
+  end
+
+  function BL.CacheUIWidgets(root)
+    local seen = {}
+    local function attach(o)
+      local c = { obj = o, values = {}, points = {}, nextPoints = {}, count = 0, nextCount = 0 }
+      local function scalar(method, key)
+        local original = o[method]
+        local setKey = key .. "Set"
+        if not original then return end
+        o[method] = function(self, value)
+          local normalized = value
+          if key == "text" and value ~= nil then normalized = tostring(value) end
+          if c.values[setKey] and c.values[key] == normalized then return end
+          c.values[setKey] = true
+          c.values[key] = normalized
+          return original(self, value)
+        end
+      end
+      scalar("SetText", "text")
+      scalar("SetWidth", "width")
+      scalar("SetHeight", "height")
+      scalar("SetTexture", "texture")
+      scalar("SetWordWrap", "wrap")
+
+      local setSize = o.SetSize
+      if setSize then
+        o.SetSize = function(self, w, h)
+          if c.values.widthSet and c.values.heightSet and c.values.width == w and c.values.height == h then return end
+          c.values.widthSet, c.values.heightSet = true, true
+          c.values.width, c.values.height = w, h
+          return setSize(self, w, h)
+        end
+      end
+      local setColor = o.SetTextColor
+      if setColor then
+        o.SetTextColor = function(self, r, g, b, a)
+          if c.colorSet and c.r == r and c.g == g and c.b == b and c.a == a then return end
+          c.colorSet, c.r, c.g, c.b, c.a = true, r, g, b, a
+          return setColor(self, r, g, b, a)
+        end
+      end
+
+      if o ~= root and o.IsShown and o.Show and o.Hide then
+        local show, hide = o.Show, o.Hide
+        o.Show = function(self)
+          if not self:IsShown() then return show(self) end
+        end
+        o.Hide = function(self)
+          if self:IsShown() then return hide(self) end
+        end
+      end
+
+      if o ~= root and o.ClearAllPoints and o.SetPoint then
+        c.clear, c.setPoint = o.ClearAllPoints, o.SetPoint
+        o.ClearAllPoints = function(self)
+          if not c.pending then
+            c.pending = true
+            pendingCount = pendingCount + 1
+            pending[pendingCount] = c
+          end
+          c.nextCount = 0
+        end
+        o.SetPoint = function(self, ...)
+          if not c.pending then
+            c.anchorsKnown = false
+            return c.setPoint(self, ...)
+          end
+          local i = c.nextCount + 1
+          c.nextCount = i
+          local point = c.nextPoints[i]
+          if not point then point = {}; c.nextPoints[i] = point end
+          local n = select("#", ...)
+          for j = 1, math.max(n, point.n or 0) do point[j] = nil end
+          for j = 1, n do point[j] = select(j, ...) end
+          point.n = n
+        end
+      end
+    end
+
+
+    local function visit(o)
+      if type(o) == "table" and not seen[o] then
+        seen[o] = true
+        attach(o)
+        if type(o.Icon) == "table" and not seen[o.Icon] then
+          seen[o.Icon] = true
+          attach(o.Icon)
+        end
+      end
+    end
+    return visit
+  end
+end
+
+
+-- These events are needed only during a Battleground or while finishing one.
+do
+  local registered = {}
+  local combat = {
+    CHAT_MSG_COMBAT_HONOR_GAIN = true,
+    CHAT_MSG_COMBAT_FACTION_CHANGE = true,
+    UPDATE_BATTLEFIELD_SCORE = true,
+    PLAYER_DEAD = true,
+  }
+
+  function BL.SyncBattleEvents()
+    local st = BL.state
+    local tracking = st.inBG or st.leftAt ~= nil or st.pendingLogin ~= nil
+    for event in pairs(combat) do
+      local wanted = tracking and true or false
+      if event == "PLAYER_DEAD" then wanted = st.inBG and true or false end
+      if registered[event] ~= wanted then
+        local ok
+        if wanted then
+          ok = pcall(f.RegisterEvent, f, event)
+        else
+          ok = pcall(f.UnregisterEvent, f, event)
+        end
+        if ok then registered[event] = wanted end
+      end
+    end
+  end
+  for event in pairs(handlers) do
+    if not combat[event] then pcall(f.RegisterEvent, f, event) end
+  end
+
+  local originalEvent = BL.OnEvent
+  BL.OnEvent = function(event, ...)
+    originalEvent(event, ...)
+    BL.SyncBattleEvents()
+  end
+  local function bind(name)
+    local original = BL[name]
+    BL[name] = function(...)
+      local result = original(...)
+      BL.SyncBattleEvents()
+      return result
+    end
+  end
+  bind("CheckZone")
+  bind("StartRun")
+  bind("FinishRun")
+  BL.SyncBattleEvents()
+end
+
+-- One periodic driver for both visible and hidden tracker windows.
+function BL.StartTicker()
+  if BL.tickerStarted then return end
+  BL.tickerStarted = true
+  local callback = function() BL.Tick() end
+  if type(C_Timer) == "table" and type(C_Timer.NewTicker) == "function" then
+    local ok, timer = pcall(C_Timer.NewTicker, 1, callback)
+    if ok and timer then
+      BL.tickerTimer = timer
+      return
+    end
+  end
+  local ticker = CreateFrame("Frame", "BattleLedgerTicker")
+  local acc = 0
+  ticker:SetScript("OnUpdate", function(_, elapsed)
+    acc = acc + (elapsed or 0)
+    if acc < 1 then return end
+    acc = 0
+    BL.Tick()
+  end)
+end
+
