@@ -11,6 +11,8 @@ local HISTORY_MAX = 25
 local SCORE_INTERVAL = 10      -- seconds between scoreboard requests while in a BG
 local LEAVE_GRACE = 3          -- seconds to wait after leaving before closing a run (winner may arrive late)
 local RELOAD_GRACE = 180       -- a run saved this recently is resumed after /reload or disconnect
+local SESSION_IDLE_TIMEOUT = 30 * 60 -- seconds without Battleground or queue activity
+BL.SESSION_IDLE_TIMEOUT = SESSION_IDLE_TIMEOUT
 
 BL.HISTORY_MAX = HISTORY_MAX
 
@@ -255,6 +257,7 @@ local function InitDB()
     db.session.startedAt = start
   end
   MigrateSessionReputation(db)
+  BL.InitSessionActivity(db)
   BL.db = db
   return db
 end
@@ -482,6 +485,8 @@ local function EnsureSessionStarted()
   local db = BL.db
   if db and type(db.session.startedAt) ~= "number" then
     db.session.startedAt = WallClock()
+    db.session.lastActivity = WallClock()
+    db.session.autoCleared = nil
   end
 end
 
@@ -604,7 +609,133 @@ local function ResetSession()
     run.sessionRPBase = BL.RunRP(run)
     run.sessionRepBase = BL.RunRepTotal(run)
     run.sessionRepFactionBase = CopyFactionRep(run.rep)
-    if BL.state.inBG then db.session.startedAt = WallClock() end
+    if BL.state.inBG then
+      db.session.startedAt = WallClock()
+      db.session.lastActivity = WallClock()
+    end
+  end
+end
+
+-- Derive the last activity for sessions saved before automatic resets existed.
+function BL.InitSessionActivity(db)
+  local s = db.session
+  if type(s.startedAt) ~= "number" or type(s.lastActivity) == "number" then return end
+  local last = s.startedAt
+  local function consider(v)
+    if type(v) == "number" and v == v and v > last then last = v end
+  end
+  for _, h in ipairs(db.history or {}) do
+    if type(h) == "table" then consider(h.date) end
+  end
+  if type(db.last) == "table" then consider(db.last.savedWall) consider(db.last.wallSaved) end
+  if type(db.active) == "table" then consider(db.active.wallSaved) end
+  s.lastActivity = last
+end
+
+local function BaseSessionRun(run)
+  run.sessionHonorBase = BL.RunHonor(run)
+  run.sessionRPBase = BL.RunRP(run)
+  run.sessionRepBase = BL.RunRepTotal(run)
+  run.sessionRepFactionBase = CopyFactionRep(run.rep)
+  run.sessionExcluded = nil
+end
+
+function BL.TouchSession()
+  local db = BL.db
+  if db and type(db.session.startedAt) == "number" then
+    db.session.lastActivity = WallClock()
+    db.session.autoCleared = nil
+  end
+end
+
+function BL.IsBattleGroundQueued()
+  if type(GetBattlefieldStatus) ~= "function" then return false end
+  local maxID = 3
+  local n = SafeCall(GetMaxBattlefieldID)
+  if type(issecretvalue) == "function" and issecretvalue(n) then n = nil end
+  if type(n) == "number" and n > maxID then maxID = n end
+  for i = 1, maxID do
+    local status = SafeCall(GetBattlefieldStatus, i)
+    if type(issecretvalue) == "function" and issecretvalue(status) then status = nil end
+    if status == "queued" or status == "confirm" then return true end
+  end
+  return false
+end
+
+-- Keep history, but do not carry an earlier unfinished match into the new session.
+function BL.AutoResetSession(freshLogin)
+  local db = BL.db or InitDB()
+  local st = BL.state
+  local run = st.run
+  local current = st.inBG and run and run.active and not run.saved and not run.test and run or nil
+
+  BL.PollRankPoints()
+  db.sessionSeq = Num(db.sessionSeq) + 1
+  db.session = NewSession()
+  db.session.seq = db.sessionSeq
+
+  if current then
+    if not (freshLogin and st.newRunBeforeEntry == current) then
+      BaseSessionRun(current)
+    end
+  end
+  local function exclude(old)
+    if type(old) == "table" and old ~= current and not old.saved and not old.test then
+      old.sessionExcluded = true
+    end
+  end
+  exclude(st.run)
+  exclude(db.active)
+  exclude(st.pendingLogin)
+
+  if st.inBG and run and not run.active then
+    -- Still viewing a finished match: start the timer with the next Battleground.
+    db.session.autoCleared = true
+  elseif st.inBG then
+    local start = WallClock()
+    if freshLogin and current and st.newRunBeforeEntry == current
+       and type(current.wallStart) == "number" and current.wallStart <= start then
+      start = current.wallStart
+    end
+    db.session.startedAt = start
+    BL.TouchSession()
+  else
+    db.session.autoCleared = true
+  end
+end
+
+function BL.CheckSessionExpiry(ignoreCurrentBG)
+  local db = BL.db
+  if not db or type(db.session) ~= "table" then return false end
+  local s = db.session
+  if type(s.startedAt) ~= "number" then return false end
+  BL.InitSessionActivity(db)
+  local now = WallClock()
+  local last = s.lastActivity
+  if type(last) ~= "number" then return false end
+  if now < last then
+    s.lastActivity = now
+    return false
+  end
+  if now - last < SESSION_IDLE_TIMEOUT then return false end
+  if not ignoreCurrentBG and BL.state.inBG and BL.IsInBattleground() then
+    local run = BL.state.run
+    if not run or run.active then return false end
+  end
+  BL.AutoResetSession(false)
+  return true
+end
+
+function BL.UpdateSessionActivity()
+  local db = BL.db
+  if not db then return end
+  local st = BL.state
+  BL.CheckSessionExpiry(false)
+  if st.inBG and BL.IsInBattleground() then
+    local run = st.run
+    if not run or run.active then BL.TouchSession() end
+  elseif BL.IsBattleGroundQueued() then
+    BL.TouchSession()
   end
 end
 
@@ -765,11 +896,17 @@ BL.PersistActive = PersistActive
 function BL.StartRun(resumed)
   local st = BL.state
   st.test = false
+  BL.CheckSessionExpiry(true)
   -- Attribute any pending rank change before opening a new run.
   if not resumed then BL.PollRankPoints() end
-  EnsureSessionStarted()
+  local finishedAfterClear = type(resumed) == "table" and (resumed.saved or resumed.ended)
+    and BL.db and BL.db.session.autoCleared
+  if not finishedAfterClear then EnsureSessionStarted() end
   if resumed and type(resumed) == "table" then
     st.run = resumed
+    if resumed.sessionExcluded and not resumed.saved and not resumed.ended then
+      BaseSessionRun(resumed)
+    end
     if resumed.saved then
       -- The completed match was already recorded; only show its existing summary.
       resumed.active = false
@@ -782,6 +919,7 @@ function BL.StartRun(resumed)
     if st.run and st.run.active then BL.FinishRun("left") end
     local prev = st.run
     st.run = NewRun(BGName())
+    if not st.sessionEntryChecked then st.newRunBeforeEntry = st.run end
     if prev and prev.scoreSeen then
       st.run.scoreGuard = prev.scoreSeen
     end
@@ -792,6 +930,7 @@ function BL.StartRun(resumed)
     if rt then st.run.matchStart = WallClock() - rt end
   end
   st.inBG = true
+  if st.run.active then BL.TouchSession() end
   st.leftAt = nil
   st.closedByUser = false
   st.run.interrupted = nil
@@ -842,6 +981,7 @@ function BL.CheckWinner()
       return
     end
   end
+  if not run.sessionExcluded then BL.TouchSession() end
   run.winner = tonumber(winner)
   run.result = DetermineResult(run, winner) or run.result
   if not run.ended then
@@ -928,6 +1068,7 @@ function BL.FinishRun(reason)
       end
     else
       run.recorded = true
+      if run.sessionExcluded then contribution.sessionSeq = -1 end
       db.recordedRuns[id] = contribution
       table.insert(db.recordedOrder, id)
       while #db.recordedOrder > 100 do
@@ -936,17 +1077,19 @@ function BL.FinishRun(reason)
       end
       table.insert(db.history, 1, entry)
       while #db.history > HISTORY_MAX do table.remove(db.history) end
-      s.bgs = s.bgs + 1
-      if run.result == "W" then s.wins = s.wins + 1 elseif run.result == "L" then s.losses = s.losses + 1 end
-      s.honor = s.honor + contribution.honor
-      s.rep = s.rep + contribution.rep
-      s.reputation = type(s.reputation) == "table" and s.reputation or {}
-      if run.sessionRepFactionBase or not run.sessionRepBase then
-        AddFactionRep(s.reputation, contribution.repFactions)
-      else
-        contribution.repFactions = nil
+      if not run.sessionExcluded then
+        s.bgs = s.bgs + 1
+        if run.result == "W" then s.wins = s.wins + 1 elseif run.result == "L" then s.losses = s.losses + 1 end
+        s.honor = s.honor + contribution.honor
+        s.rep = s.rep + contribution.rep
+        s.reputation = type(s.reputation) == "table" and s.reputation or {}
+        if run.sessionRepFactionBase or not run.sessionRepBase then
+          AddFactionRep(s.reputation, contribution.repFactions)
+        else
+          contribution.repFactions = nil
+        end
+        s.rp = Num(s.rp) + contribution.rp
       end
-      s.rp = Num(s.rp) + contribution.rp
     end
     run.recorded = true
     db.last = run
@@ -995,6 +1138,9 @@ function BL.CheckZone()
   local db = BL.db
   local inBG = BL.IsInBattleground()
   local firstCheck = not st.zoneChecked
+  if db and not (inBG and st.inBG) then
+    BL.CheckSessionExpiry(firstCheck)
+  end
   st.zoneChecked = true
 
   -- A restorable run from before /reload can only be unresolved on the first check.
@@ -1105,6 +1251,8 @@ function BL.CheckZone()
     end
     if st.inBG then
       BL.PollRankPoints()
+      local leaving = st.run
+      if leaving and leaving.active then BL.TouchSession() end
       st.inBG = false
       st.leftAt = Now()
       local run = st.run
@@ -1126,6 +1274,7 @@ end
 -- periodic housekeeping (called about once per second)
 function BL.Tick()
   local st = BL.state
+  BL.UpdateSessionActivity()
   if st.pendingLogin and BL.IsInBattleground() then
     BL.CheckZone()
   end
@@ -1143,8 +1292,13 @@ function BL.Tick()
     end
   end
   if st.inBG then
-    EnsureSessionStarted()
     local current = st.run
+    if not current or current.active then
+      EnsureSessionStarted()
+      BL.TouchSession()
+    elseif not (BL.db and BL.db.session.autoCleared) then
+      EnsureSessionStarted()
+    end
     if current and not current.matchStart then
       local rt = InstanceRuntime()
       if rt then current.matchStart = WallClock() - rt end
@@ -1240,12 +1394,32 @@ handlers.PLAYER_LOGIN = function()
   end
 end
 
-handlers.PLAYER_ENTERING_WORLD = function() BL.CheckZone() end
+handlers.PLAYER_ENTERING_WORLD = function(isInitialLogin, isReloadingUi)
+  if not BL.db then InitDB() end
+  local st = BL.state
+  BL.CheckZone()
+  if not st.sessionEntryChecked then
+    st.sessionEntryChecked = true
+    if type(issecretvalue) == "function" then
+      if issecretvalue(isInitialLogin) then isInitialLogin = nil end
+      if issecretvalue(isReloadingUi) then isReloadingUi = nil end
+    end
+    -- PLAYER_LOGIN also fires after /reload; this event distinguishes a fresh login.
+    if isInitialLogin == true and isReloadingUi ~= true then
+      BL.AutoResetSession(true)
+    else
+      BL.CheckSessionExpiry(false)
+    end
+    st.newRunBeforeEntry = nil
+    BL.RefreshUI()
+  end
+end
 handlers.ZONE_CHANGED_NEW_AREA = function() BL.CheckZone() end
 
 handlers.UPDATE_BATTLEFIELD_STATUS = function()
   BL.CheckZone()
   BL.CheckWinner()
+  BL.UpdateSessionActivity()
 end
 
 handlers.UPDATE_BATTLEFIELD_SCORE = function()
@@ -1255,11 +1429,13 @@ end
 
 handlers.PLAYER_LOGOUT = function()
   BL.PollRankPoints()
+  BL.UpdateSessionActivity()
   PersistActive()
 end
 
 local function RankChanged()
   if not BL.db then return end
+  BL.CheckSessionExpiry(false)
   BL.CheckWinner()
   if BL.PollRankPoints() then
     PersistActive()

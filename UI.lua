@@ -265,7 +265,7 @@ local function Build()
       end
       add("Session: " .. rate(isRP and rpRate or honorRate) .. " " .. unit .. "/hr")
       add("Session total: " .. BL.Thousands(isRP and rp or honor) .. " " .. unit .. " in " .. BL.FormatDuration(elapsed) .. ".")
-      add("Session time starts with the first Battleground and includes queues, breaks and time outside Battlegrounds. Includes the current Battleground.")
+      add("Session time starts with the first Battleground and includes queues, breaks and time outside Battlegrounds. Includes the current Battleground. Sessions reset automatically when you log in after logging out or restarting the game, and after 30 minutes without Battleground or queue activity. /reload preserves an active session. Battleground history is kept.")
       if isRP and outside > 0 then
         add("Includes " .. BL.Thousands(outside) .. " RP earned outside Battlegrounds during this session.")
       end
