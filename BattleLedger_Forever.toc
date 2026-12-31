@@ -2,7 +2,7 @@
 ## Title: BattleLedger
 ## Notes: Compact Battleground tracker (time, honor, reputation, kills) in the style of the Dungeon Journal tracker.
 ## Author: Aleksander
-## Version: 1.0.6
+## Version: 1.0.7
 ## SavedVariables: BattleLedgerDB
 
 Core.lua

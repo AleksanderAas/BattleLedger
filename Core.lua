@@ -364,6 +364,7 @@ end
 
 local function SessionHK()
   local hk = SafeCall(GetPVPSessionStats)
+  if type(issecretvalue) == "function" and issecretvalue(hk) then return nil end
   return tonumber(hk)
 end
 
@@ -419,7 +420,8 @@ end
 
 function BL.RunHK(run)
   if not run then return 0 end
-  return math.max(Num(run.hkBoard), Num(run.hkSess))
+  if run.hkBoard ~= nil then return Num(run.hkBoard) end
+  return Num(run.hkSess)
 end
 
 function BL.RunKB(run)
@@ -701,6 +703,20 @@ function BL.SessionCombat()
     end
   end
   return math.max(0, hk), math.max(0, kb), math.max(0, deaths), known
+end
+
+function BL.SessionKBIsCurrentRun()
+  local db = BL.db
+  local run = BL.state.run
+  if not db or not run or run.test then return false end
+  if run.sessionExcluded or (tonumber(run.sessionKBBase) or 0) ~= 0 then return false end
+  local c = EnsureCombat(db)
+  if run.saved or run.recorded then
+    local r = run.id and db.recordedRuns[run.id]
+    if type(r) ~= "table" or N(r.sessionSeq) ~= N(db.session.seq) then return false end
+    return N(c.kb) == N(r.kb) and (tonumber(db.session.bgs) or 0) == 1
+  end
+  return N(c.kb) == 0 and (tonumber(db.session.bgs) or 0) == 0
 end
 
 function BL.ToggleCombatStats()
@@ -1037,10 +1053,23 @@ local function ScoreNamePriority(scoreName, player, second)
   return 0
 end
 
-local modernRows = { {}, {} }
+local modernRows = { {}, {}, {}, {}, {} }
+-- Restricted values are kept only for display and are never saved or calculated with.
+local kbDisplay = {}
+function BL.RestrictedKBDisplay(run)
+  if run and kbDisplay.run == run and kbDisplay.active then
+    return true, kbDisplay.value
+  end
+  return false, nil
+end
+function BL.ClearRestrictedKBDisplay()
+  kbDisplay.run, kbDisplay.value, kbDisplay.active = nil, nil, false
+end
+
 local function ModernScore(info, scratch)
   info = ScoreValue(info)
   if type(info) ~= "table" then return nil end
+  if type(canaccesstable) == "function" and not canaccesstable(info) then return nil end
   local row = scratch
   row.name = ScoreValue(info.name)
   row.guid = ScoreValue(info.guid)
@@ -1048,7 +1077,15 @@ local function ModernScore(info, scratch)
   row.hk = ScoreNumber(info.honorableKills)
   row.deaths = ScoreNumber(info.deaths)
   row.honor = ScoreNumber(info.honorGained)
-  if row.kb == nil and row.hk == nil and row.deaths == nil and row.honor == nil then return nil end
+  row.secretKB, row.hasSecretKB = nil, false
+  if row.kb == nil then
+    local raw = info.killingBlows
+    if type(issecretvalue) == "function" and issecretvalue(raw) and type(raw) == "number" then
+      row.secretKB, row.hasSecretKB = raw, true
+    end
+  end
+  if row.kb == nil and row.hk == nil and row.deaths == nil and row.honor == nil
+     and not row.hasSecretKB then return nil end
   return row
 end
 
@@ -1081,13 +1118,17 @@ function BL.ReadScoreboard()
   end
 
   local modern, legacy
+  modernRows.direct = false
   local pvp = type(C_PvP) == "table" and C_PvP or nil
   if pvp then
     if guid then
       local direct = ModernScore(SafeCall(pvp.GetScoreInfoByPlayerGuid, guid), modernRows[1])
       -- The GUID field itself can be restricted during an active match;
       -- a successful lookup by the player's GUID still identifies the row.
-      if direct and (direct.guid == nil or direct.guid == guid) then modern = direct end
+      if direct and (direct.guid == nil or direct.guid == guid) then
+        modern = direct
+        modernRows.direct = true
+      end
     end
     if not modern and type(pvp.GetScoreInfo) == "function" then
       local best = 0
@@ -1108,19 +1149,54 @@ function BL.ReadScoreboard()
     end
   end
 
+  -- Blizzard draws its scoreboard from the indexed rows. Use the same player's
+  -- indexed row to fill values missing from the direct GUID lookup.
+  if modern and (modern.kb == nil or modern.hk == nil or modern.deaths == nil)
+     and type(pvp.GetScoreInfo) == "function" and modernRows.direct then
+    local best = 0
+    local found = modernRows[5]
+    for i = 1, n do
+      local row = ModernScore(SafeCall(pvp.GetScoreInfo, i), modernRows[4])
+      if row then
+        local priority
+        if guid and type(row.guid) == "string" and row.guid ~= "" then
+          priority = row.guid == guid and 3 or 0
+        else
+          priority = ScoreNamePriority(row.name, player, second)
+        end
+        if priority > best then
+          best = priority
+          found.kb, found.hk, found.deaths, found.honor = row.kb, row.hk, row.deaths, row.honor
+          found.secretKB, found.hasSecretKB = row.secretKB, row.hasSecretKB
+        end
+      end
+      if best == 3 then break end
+    end
+    if best > 0 then
+      for _, key in ipairs(SCORE_FIELDS) do
+        if modern[key] == nil and found[key] ~= nil then modern[key] = found[key] end
+      end
+      if modern.kb ~= nil then
+        modern.secretKB, modern.hasSecretKB = nil, false
+      elseif not modern.hasSecretKB and found.hasSecretKB then
+        modern.secretKB, modern.hasSecretKB = found.secretKB, true
+      end
+    end
+  end
+
   if (not modern or modern.kb == nil or modern.deaths == nil or modern.hk == nil or modern.honor == nil)
      and type(GetBattlefieldScore) == "function" then
     local best = 0
+    local row = modernRows[3]
     for i = 1, n do
       local ok, name, kb, hk, deaths, honor = pcall(GetBattlefieldScore, i)
       if ok then
         local priority = ScoreNamePriority(name, player, second)
         if priority > best then
-          local row = {
-            name = ScoreValue(name), kb = ScoreNumber(kb), hk = ScoreNumber(hk),
-            deaths = ScoreNumber(deaths), honor = ScoreNumber(honor),
-          }
-          if row.kb ~= nil or row.hk ~= nil or row.deaths ~= nil or row.honor ~= nil then
+          name, kb, hk = ScoreValue(name), ScoreNumber(kb), ScoreNumber(hk)
+          deaths, honor = ScoreNumber(deaths), ScoreNumber(honor)
+          if kb ~= nil or hk ~= nil or deaths ~= nil or honor ~= nil then
+            row.name, row.kb, row.hk, row.deaths, row.honor = name, kb, hk, deaths, honor
             legacy, best = row, priority
           end
         end
@@ -1147,11 +1223,19 @@ function BL.ReadScoreboard()
     run.scoreGuard = nil
   end
 
-  -- The scoreboard is authoritative for killing blows and deaths, including pets,
-  -- damage over time and the priest's Spirit of Redemption.
+  -- A restricted killing blow count can still be shown by a FontString.
+  if kb ~= nil then
+    if kbDisplay.run ~= nil then BL.ClearRestrictedKBDisplay(); kbDisplay.changed = true end
+  elseif modern and modern.hasSecretKB then
+    kbDisplay.changed = kbDisplay.changed or kbDisplay.run ~= run or not kbDisplay.active
+    kbDisplay.run, kbDisplay.value, kbDisplay.active = run, modern.secretKB, true
+  end
+
+  -- The scoreboard is authoritative for honorable kills, killing blows and deaths,
+  -- including pets, damage over time and the priest's Spirit of Redemption.
   local oldHonor, oldHK, oldKB, oldDeaths = run.honorBoard, run.hkBoard, run.kbBoard, run.deathsBoard
   if honor ~= nil and not late then run.honorBoard = math.max(Num(run.honorBoard), honor) end
-  if hk ~= nil and not late then run.hkBoard = math.max(Num(run.hkBoard), hk) end
+  if hk ~= nil then run.hkBoard = hk end
   if kb ~= nil then run.kbBoard = kb end
   if deaths ~= nil then run.deathsBoard = deaths end
   local seen = run.scoreSeen
@@ -1162,16 +1246,19 @@ function BL.ReadScoreboard()
   if late then
     for _, h in ipairs(BL.db.history or {}) do
       if type(h) == "table" and run.id and h.id == run.id then
+        if hk ~= nil and h.hk ~= hk then h.hk = hk; historyChanged = true end
         if kb ~= nil and h.kb ~= kb then h.kb = kb; historyChanged = true end
         if deaths ~= nil and h.deaths ~= deaths then h.deaths = deaths; historyChanged = true end
         break
       end
     end
   end
-  if late and (oldKB ~= run.kbBoard or oldDeaths ~= run.deathsBoard) then
+  if late and (oldHK ~= run.hkBoard or oldKB ~= run.kbBoard or oldDeaths ~= run.deathsBoard) then
     BL.UpdateLateCombat(BL.db, run)
   end
-  if historyChanged or oldHonor ~= run.honorBoard or oldHK ~= run.hkBoard
+  local displayChanged = kbDisplay.changed
+  kbDisplay.changed = false
+  if historyChanged or displayChanged or oldHonor ~= run.honorBoard or oldHK ~= run.hkBoard
      or oldKB ~= run.kbBoard or oldDeaths ~= run.deathsBoard then
     BL.RefreshUI()
   end
@@ -1642,6 +1729,8 @@ function BL.Tick()
         if hk < run.hkSessBase then run.hkSessBase = hk end
         run.hkSess = math.max(Num(run.hkSess), hk - run.hkSessBase)
       end
+      -- Read available scores even if no scoreboard update event was received.
+      if not run.test and BL.IsInBattleground() then BL.ReadScoreboard() end
     end
     if run and not run.active and not run.test and BL.IsInBattleground() then
       -- The final scoreboard may arrive after the winner is announced.
@@ -1877,6 +1966,7 @@ function BL.Slash(input)
       if run and run.active then
         run.honorChat, run.honorBoard, run.honorSess = 0, nil, 0
         run.hkBoard, run.kbBoard, run.deathsBoard = nil, nil, nil
+        if BL.ClearRestrictedKBDisplay then BL.ClearRestrictedKBDisplay() end
         run.hkSessBase, run.hkSess = SessionHK(), 0
         run.deathsLocal = 0
         run.rep, run.repOrder = {}, {}
@@ -2005,6 +2095,12 @@ do
         if not original then return end
         o[method] = function(self, value)
           local normalized = value
+          if key == "text" and type(issecretvalue) == "function" and issecretvalue(value) then
+            -- Display only; invalidate the cache so the next readable value is drawn.
+            c.values[setKey] = nil
+            c.values[key] = nil
+            return original(self, value)
+          end
           if key == "text" and value ~= nil then normalized = tostring(value) end
           if c.values[setKey] and c.values[key] == normalized then return end
           c.values[setKey] = true

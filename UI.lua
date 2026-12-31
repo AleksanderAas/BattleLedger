@@ -683,7 +683,13 @@ local function RenderUI()
     t.combatScope:SetText(status)
     if m then
       t.hk:SetText(CombatText(BL.RunHK(m)))
-      t.kb:SetText(m.kbBoard ~= nil and CombatText(BL.RunKB(m)) or "-")
+      local restricted, value = false, nil
+      if BL.RestrictedKBDisplay then restricted, value = BL.RestrictedKBDisplay(m) end
+      if restricted then
+        t.kb:SetText(value)
+      else
+        t.kb:SetText(m.kbBoard ~= nil and CombatText(BL.RunKB(m)) or "-")
+      end
       t.deaths:SetText(CombatText(BL.RunDeaths(m)))
     elseif not (BL.state.test and BL.testRun) and type(db.history[1]) == "table" then
       local h = db.history[1]
@@ -705,7 +711,15 @@ local function RenderUI()
       hk, kb, deaths, known = BL.SessionCombat()
     end
     t.hk:SetText(CombatText(hk))
-    t.kb:SetText(known and CombatText(kb) or "-")
+    local restricted, value = false, nil
+    if not BL.state.test and BL.RestrictedKBDisplay then
+      restricted, value = BL.RestrictedKBDisplay(st.run)
+    end
+    if restricted and BL.SessionKBIsCurrentRun and BL.SessionKBIsCurrentRun() then
+      t.kb:SetText(value)
+    else
+      t.kb:SetText(known and CombatText(kb) or "-")
+    end
     t.deaths:SetText(CombatText(deaths))
   end
 
